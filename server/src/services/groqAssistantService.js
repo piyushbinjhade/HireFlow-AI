@@ -142,10 +142,96 @@ function getToolRecordCount(name, result) {
   return Array.isArray(result.results) ? result.results.length : 0
 }
 
+function collectRequestStrings(value, collected) {
+  if (typeof value === 'string') {
+    if (value.length >= 2) collected.add(value)
+    for (const token of value.match(/[^\s,;:"'{}\[\]()<>]+/g) || []) {
+      if (token.length >= 2) collected.add(token)
+    }
+    return
+  }
+
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectRequestStrings(item, collected))
+    return
+  }
+
+  if (value && typeof value === 'object') {
+    Object.values(value).forEach((item) => collectRequestStrings(item, collected))
+  }
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function sanitizeDiagnosticMessage(message, request) {
+  let sanitizedMessage = typeof message === 'string' ? message : ''
+  const requestStrings = new Set()
+
+  for (const messageEntry of request.messages || []) {
+    if (messageEntry.role !== 'system') {
+      collectRequestStrings(messageEntry, requestStrings)
+    }
+  }
+
+  for (const value of [...requestStrings].sort((left, right) => right.length - left.length)) {
+    sanitizedMessage = sanitizedMessage.replace(
+      new RegExp(escapeRegex(value), 'gi'),
+      '[redacted]',
+    )
+  }
+
+  return sanitizedMessage
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\bgsk_[A-Za-z0-9_-]+\b/g, '[redacted-key]')
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted-email]')
+    .replace(/\b[a-f\d]{24}\b/gi, '[redacted-id]')
+    .replace(/\+?\d[\d\s().-]{5,}\d/g, '[redacted-number]')
+    .replace(/[\r\n]/g, ' ')
+    .slice(0, 500)
+}
+
+function getGroqRequestId(error) {
+  const headerRequestId = typeof error?.headers?.get === 'function'
+    ? error.headers.get('x-request-id')
+    : error?.headers?.['x-request-id']
+
+  return error?.requestID
+    || error?.request_id
+    || error?.error?.request_id
+    || headerRequestId
+}
+
+function safeDiagnosticField(value, maximumLength = 120) {
+  if (typeof value === 'string') {
+    return value.replace(/[\r\n]/g, ' ').slice(0, maximumLength)
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return undefined
+}
+
+function logGroqError(error, request) {
+  const responseError = error?.error && typeof error.error === 'object'
+    ? error.error
+    : {}
+  const diagnostics = {
+    name: safeDiagnosticField(error?.name),
+    message: sanitizeDiagnosticMessage(error?.message, request),
+    status: safeDiagnosticField(error?.status ?? error?.statusCode),
+    code: safeDiagnosticField(error?.code ?? responseError.code),
+    type: safeDiagnosticField(error?.type ?? responseError.type),
+    requestId: safeDiagnosticField(getGroqRequestId(error)),
+  }
+
+  console.error('Groq chat completion failed', diagnostics)
+}
+
 async function createCompletion(groqClient, request) {
   try {
     return await groqClient.chat.completions.create(request)
   } catch (error) {
+    logGroqError(error, request)
     const statusCode = Number(error?.status || error?.statusCode)
     if (statusCode === 429) {
       throw exposedAIError(429, 'The AI service is rate limited. Please try again shortly.')

@@ -120,6 +120,51 @@ describe('POST /api/ai/chat', () => {
     expect(candidateToolResult.content).not.toContain('Ada Lovelace')
   })
 
+  test('disables parallel tools and executes returned tool calls sequentially', async () => {
+    process.env.GROQ_MODEL = 'openai/gpt-oss-20b'
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('getRecruitmentStats', {}, 'stats-first'),
+        toolCall('getRecruitmentStats', {}, 'stats-second'),
+      ))
+      .mockResolvedValueOnce(finalCompletion('Statistics were retrieved.'))
+
+    let activeCalls = 0
+    let maximumConcurrentCalls = 0
+    let nextCallNumber = 0
+    const executionOrder = []
+    executeRecruitmentTool.mockImplementation(async () => {
+      const callNumber = nextCallNumber
+      nextCallNumber += 1
+      activeCalls += 1
+      maximumConcurrentCalls = Math.max(maximumConcurrentCalls, activeCalls)
+      executionOrder.push(`start-${callNumber}`)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      executionOrder.push(`end-${callNumber}`)
+      activeCalls -= 1
+      return {
+        totalJobs: 0,
+        openJobs: 0,
+        totalCandidates: 0,
+        interviews: 0,
+        hired: 0,
+        candidatesByStage: {},
+      }
+    })
+
+    const response = await request(app)
+      .post('/api/ai/chat')
+      .send({ message: 'Summarize recruitment statistics.' })
+
+    expect(response.status).toBe(200)
+    expect(createCompletion.mock.calls[0][0]).toMatchObject({
+      model: 'openai/gpt-oss-20b',
+      parallel_tool_calls: false,
+    })
+    expect(executionOrder).toEqual(['start-0', 'end-0', 'start-1', 'end-1'])
+    expect(maximumConcurrentCalls).toBe(1)
+  })
+
   test('reports unavailable when no records are found, regardless of unsupported model claims', async () => {
     createCompletion
       .mockResolvedValueOnce(completionWithTools(
@@ -192,6 +237,49 @@ describe('POST /api/ai/chat', () => {
 
     expect(response.status).toBe(429)
     expect(response.body.message).toMatch(/rate limited/i)
+  })
+
+  test('logs safe Groq diagnostics while preserving the generic client error', async () => {
+    const sensitiveQuestion = `Find Ada Lovelace ${candidateId} ada@example.com`
+    const groqError = new Error(`400 invalid request for ${sensitiveQuestion} Bearer gsk_testsecret`)
+    groqError.name = 'BadRequestError'
+    groqError.status = 400
+    groqError.error = {
+      code: 'invalid_request_error',
+      type: 'invalid_request_error',
+      message: sensitiveQuestion,
+    }
+    groqError.headers = {
+      get: (name) => {
+        if (name === 'x-request-id') return 'req-safe-123'
+        if (name === 'authorization') return 'Bearer do-not-log'
+        return null
+      },
+    }
+
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {})
+    createCompletion.mockRejectedValueOnce(groqError)
+    const response = await request(app)
+      .post('/api/ai/chat')
+      .send({ message: sensitiveQuestion })
+    const diagnosticLog = errorLog.mock.calls.find(
+      ([message]) => message === 'Groq chat completion failed',
+    )
+    errorLog.mockRestore()
+
+    expect(response.status).toBe(502)
+    expect(response.body.message).toBe('The AI service could not complete the request.')
+    expect(diagnosticLog[1]).toMatchObject({
+      name: 'BadRequestError',
+      status: 400,
+      code: 'invalid_request_error',
+      type: 'invalid_request_error',
+      requestId: 'req-safe-123',
+    })
+    const serializedDiagnostics = JSON.stringify(diagnosticLog[1])
+    for (const sensitiveValue of ['Ada', 'Lovelace', candidateId, 'ada@example.com', 'gsk_testsecret', 'do-not-log']) {
+      expect(serializedDiagnostics).not.toContain(sensitiveValue)
+    }
   })
 
   test('handles empty Groq responses and iteration limits explicitly', async () => {
