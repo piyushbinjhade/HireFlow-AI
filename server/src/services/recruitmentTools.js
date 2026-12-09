@@ -11,7 +11,7 @@ const defaultLimit = 10
 const maximumLimit = 20
 const maximumSkills = 8
 const maximumNoticePeriod = 3650
-const maximumPolicyQuestionLength = 500
+const maximumPolicyQueryLength = 500
 
 export const recruitmentToolDefinitions = [
   {
@@ -118,14 +118,14 @@ export const recruitmentToolDefinitions = [
       parameters: {
         type: 'object',
         properties: {
-          question: {
+          query: {
             type: 'string',
             minLength: 1,
-            maxLength: maximumPolicyQuestionLength,
+            maxLength: maximumPolicyQueryLength,
             description: 'The policy or process question to look up in uploaded documents.',
           },
         },
-        required: ['question'],
+        required: ['query'],
         additionalProperties: false,
       },
     },
@@ -401,20 +401,20 @@ export async function getRecruitmentStats(args = {}) {
 }
 
 export async function searchPolicyDocuments(args = {}, context = {}) {
-  assertArgumentsObject(args, ['question'])
-  if (typeof args.question !== 'string') {
-    throw new HttpError(400, 'question must be a string')
+  assertArgumentsObject(args, ['query'])
+  if (typeof args.query !== 'string') {
+    throw new HttpError(400, 'query must be a string')
   }
 
-  const question = args.question.trim().replace(/\s+/g, ' ')
-  if (!question || question.length > maximumPolicyQuestionLength) {
+  const query = args.query.trim().replace(/\s+/g, ' ')
+  if (!query || query.length > maximumPolicyQueryLength) {
     throw new HttpError(
       400,
-      `question must contain 1 to ${maximumPolicyQuestionLength} characters`,
+      `query must contain 1 to ${maximumPolicyQueryLength} characters`,
     )
   }
 
-  const results = await retrieveDocumentPassages(question, { user: context.user })
+  const results = await retrieveDocumentPassages(query, { user: context.user })
   return { count: results.length, results }
 }
 

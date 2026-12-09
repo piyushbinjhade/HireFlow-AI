@@ -202,7 +202,7 @@ describe('POST /api/ai/chat', () => {
     const chunkId = '507f191e810c19729de860ea'
     createCompletion
       .mockResolvedValueOnce(completionWithTools(
-        toolCall('searchPolicyDocuments', { question: 'parental leave' }, 'policy-call'),
+        toolCall('searchPolicyDocuments', { query: 'parental leave' }, 'policy-call'),
       ))
       .mockResolvedValueOnce(finalCompletion(
         'The handbook allows parental leave after one year.',
@@ -213,6 +213,7 @@ describe('POST /api/ai/chat', () => {
         documentId,
         filename: 'Employee Handbook.pdf',
         pageNumber: 4,
+        chunkIndex: 2,
         chunkId,
         text: 'Employees may request parental leave after one year.',
         score: 1,
@@ -237,7 +238,7 @@ describe('POST /api/ai/chat', () => {
     })
     expect(executeRecruitmentTool).toHaveBeenCalledWith(
       'searchPolicyDocuments',
-      { question: 'parental leave' },
+      { query: 'parental leave' },
       { user: { id: '507f1f77bcf86cd799439099', name: 'Test Recruiter', email: 'recruiter@example.com', role: 'recruiter' } },
     )
 
@@ -245,6 +246,7 @@ describe('POST /api/ai/chat', () => {
       .find((message) => message.role === 'tool')
     expect(toolMessage.content).toContain('Employees may request parental leave after one year.')
     expect(toolMessage.content).toContain('"pageNumber":4')
+    expect(toolMessage.content).toContain('"chunkIndex":')
   })
 
   test('passes only verified JWT identity to the proposal tool and reports approval is still required', async () => {
@@ -307,7 +309,7 @@ describe('POST /api/ai/chat', () => {
     createCompletion
       .mockResolvedValueOnce(completionWithTools(
         toolCall('searchCandidates', { skills: ['React'] }, 'candidate-call'),
-        toolCall('searchPolicyDocuments', { question: 'remote work allowance' }, 'policy-call'),
+        toolCall('searchPolicyDocuments', { query: 'remote work allowance' }, 'policy-call'),
       ))
       .mockResolvedValueOnce(finalCompletion(
         'A React candidate is available. The company allows unlimited remote work.',

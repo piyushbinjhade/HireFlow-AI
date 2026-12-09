@@ -155,7 +155,7 @@ describe('allowlisted recruitment tools', () => {
     })
   })
 
-  test('searchPolicyDocuments validates its required question and returns ranked source passages', async () => {
+  test('searchPolicyDocuments validates its required query and returns ranked source passages', async () => {
     const documentId = new mongoose.Types.ObjectId()
     const userId = new mongoose.Types.ObjectId()
     const chunkId = new mongoose.Types.ObjectId()
@@ -178,7 +178,7 @@ describe('allowlisted recruitment tools', () => {
 
     const user = { id: String(userId), role: 'recruiter' }
     await expect(searchPolicyDocuments({
-      question: '  parental   leave ',
+      query: '  parental   leave ',
     }, { user })).resolves.toEqual({
       count: 1,
       results: [{
@@ -205,8 +205,29 @@ describe('allowlisted recruitment tools', () => {
 
     await expect(searchPolicyDocuments({}, { user }))
       .rejects.toMatchObject({ statusCode: 400 })
-    await expect(searchPolicyDocuments({ question: 'policy', rawQuery: '{}' }))
+    await expect(searchPolicyDocuments({ query: 'policy', rawQuery: '{}' }, { user }))
       .rejects.toMatchObject({ statusCode: 400 })
+
+    await expect(searchPolicyDocuments({ query: 'policy', question: 'policy' }, { user }))
+      .rejects.toMatchObject({ statusCode: 400 })
+    await expect(searchPolicyDocuments({ query: ' ' }, { user }))
+      .rejects.toMatchObject({ statusCode: 400 })
+
+    const policyTool = recruitmentToolDefinitions.find(
+      (tool) => tool.function.name === 'searchPolicyDocuments',
+    )
+    expect(policyTool.function.parameters).toMatchObject({
+      type: 'object',
+      required: ['query'],
+      additionalProperties: false,
+      properties: {
+        query: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+        },
+      },
+    })
   })
 
   test('dispatch accepts only registered tool names and exposes proposal without approval tools', async () => {
@@ -222,7 +243,7 @@ describe('allowlisted recruitment tools', () => {
     ])
     expect(recruitmentToolDefinitions.find(
       (tool) => tool.function.name === 'searchPolicyDocuments',
-    ).function.parameters.required).toEqual(['question'])
+    ).function.parameters.required).toEqual(['query'])
     expect(recruitmentToolDefinitions.map((tool) => tool.function.name))
       .not.toContain('approveCandidateStageChange')
   })
@@ -380,7 +401,7 @@ describe('Groq tool-calling service', () => {
                 type: 'function',
                 function: {
                   name: 'searchPolicyDocuments',
-                  arguments: '{"question":"parental leave"}',
+                  arguments: '{"query":"parental leave"}',
                 },
               },
             ],

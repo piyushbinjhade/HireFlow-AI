@@ -101,6 +101,7 @@ function anonymizeToolResult(name, result) {
         documentId: passage.documentId,
         filename: passage.filename,
         pageNumber: passage.pageNumber,
+        chunkIndex: passage.chunkIndex,
         chunkId: passage.chunkId,
         text: passage.text,
         score: passage.score,
