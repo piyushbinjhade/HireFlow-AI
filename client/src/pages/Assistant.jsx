@@ -74,11 +74,26 @@ function isAction(action) {
     && ['pending', 'approved', 'rejected', 'executed', 'failed'].includes(action.status)
 }
 
+function normalizeAction(action) {
+  if (!action || typeof action !== 'object') return null
+
+  const normalized = {
+    ...action,
+    _id: action._id || action.actionId,
+    oldValue: action.oldValue || action.oldStage,
+    newValue: action.newValue || action.newStage,
+  }
+  return isAction(normalized) ? normalized : null
+}
+
 function mergeActions(incoming, current) {
-  const actionsById = new Map(incoming.filter(isAction).map((action) => [actionId(action), action]))
+  const actionsById = new Map(
+    incoming.map(normalizeAction).filter(Boolean).map((action) => [actionId(action), action]),
+  )
   for (const action of current) {
-    if (isAction(action) && !actionsById.has(actionId(action))) {
-      actionsById.set(actionId(action), action)
+    const normalized = normalizeAction(action)
+    if (normalized && !actionsById.has(actionId(normalized))) {
+      actionsById.set(actionId(normalized), normalized)
     }
   }
   return [...actionsById.values()].sort(
@@ -156,7 +171,9 @@ function Assistant() {
       }
 
       const sources = Array.isArray(result.sources) ? result.sources.filter(isSource) : []
-      const proposals = Array.isArray(result.proposals) ? result.proposals.filter(isAction) : []
+      const proposals = Array.isArray(result.proposals)
+        ? result.proposals.map(normalizeAction).filter(Boolean)
+        : []
       if (proposals.length > 0) {
         setActions((current) => mergeActions(proposals, current))
         setActionFeedback('A stage-change proposal is pending your review. No candidate stage has changed.')
