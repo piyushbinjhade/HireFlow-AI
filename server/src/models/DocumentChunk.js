@@ -7,6 +7,11 @@ const documentChunkSchema = new mongoose.Schema(
       ref: 'Document',
       required: true,
     },
+    uploadedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
     pageNumber: {
       type: Number,
       required: true,
@@ -30,6 +35,7 @@ const documentChunkSchema = new mongoose.Schema(
 )
 
 documentChunkSchema.index({ documentId: 1, chunkIndex: 1 }, { unique: true })
+documentChunkSchema.index({ uploadedBy: 1, documentId: 1 })
 documentChunkSchema.index(
   { text: 'text' },
   { name: 'document_chunk_text', default_language: 'none' },

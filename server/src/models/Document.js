@@ -25,6 +25,19 @@ const documentSchema = new mongoose.Schema(
       min: 1,
       max: 5 * 1024 * 1024,
     },
+    pageCount: {
+      type: Number,
+      required: true,
+      min: 1,
+      max: 100,
+      validate: Number.isInteger,
+    },
+    uploadedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
     uploadedAt: {
       type: Date,
       default: Date.now,

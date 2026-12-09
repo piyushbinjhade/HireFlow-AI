@@ -400,7 +400,7 @@ export async function getRecruitmentStats(args = {}) {
   }
 }
 
-export async function searchPolicyDocuments(args = {}) {
+export async function searchPolicyDocuments(args = {}, context = {}) {
   assertArgumentsObject(args, ['question'])
   if (typeof args.question !== 'string') {
     throw new HttpError(400, 'question must be a string')
@@ -414,7 +414,7 @@ export async function searchPolicyDocuments(args = {}) {
     )
   }
 
-  const results = await retrieveDocumentPassages(question)
+  const results = await retrieveDocumentPassages(question, { user: context.user })
   return { count: results.length, results }
 }
 

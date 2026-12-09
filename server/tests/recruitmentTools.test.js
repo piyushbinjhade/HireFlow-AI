@@ -157,30 +157,35 @@ describe('allowlisted recruitment tools', () => {
 
   test('searchPolicyDocuments validates its required question and returns ranked source passages', async () => {
     const documentId = new mongoose.Types.ObjectId()
+    const userId = new mongoose.Types.ObjectId()
     const chunkId = new mongoose.Types.ObjectId()
     const chunkChain = createFindChain([{
       _id: chunkId,
       documentId,
       pageNumber: 4,
       chunkIndex: 2,
+      uploadedBy: userId,
       text: 'Employees may request parental leave.',
     }])
     const documentChain = createFindChain([{
       _id: documentId,
       filename: 'stored-document.pdf',
       originalName: 'Employee Handbook.pdf',
+      uploadedBy: userId,
     }])
     const chunkFind = jest.spyOn(DocumentChunk, 'find').mockReturnValue(chunkChain)
     const documentFind = jest.spyOn(Document, 'find').mockReturnValue(documentChain)
 
+    const user = { id: String(userId), role: 'recruiter' }
     await expect(searchPolicyDocuments({
       question: '  parental   leave ',
-    })).resolves.toEqual({
+    }, { user })).resolves.toEqual({
       count: 1,
       results: [{
         documentId: String(documentId),
         filename: 'Employee Handbook.pdf',
         pageNumber: 4,
+        chunkIndex: 2,
         chunkId: String(chunkId),
         text: 'Employees may request parental leave.',
         score: 1,
@@ -189,14 +194,17 @@ describe('allowlisted recruitment tools', () => {
 
     expect(chunkFind).toHaveBeenCalledWith({
       $text: { $search: 'parental leave' },
+      uploadedBy: String(userId),
     })
     expect(chunkChain.limit).toHaveBeenCalledWith(500)
     expect(documentFind).toHaveBeenCalledWith({
       _id: { $in: [documentId] },
       processingStatus: 'completed',
+      uploadedBy: String(userId),
     })
 
-    await expect(searchPolicyDocuments({})).rejects.toMatchObject({ statusCode: 400 })
+    await expect(searchPolicyDocuments({}, { user }))
+      .rejects.toMatchObject({ statusCode: 400 })
     await expect(searchPolicyDocuments({ question: 'policy', rawQuery: '{}' }))
       .rejects.toMatchObject({ statusCode: 400 })
   })
@@ -391,7 +399,10 @@ describe('Groq tool-calling service', () => {
 
     const result = await answerRecruitmentQuestion(
       'Find a React candidate and tell me the parental leave policy.',
-      { client },
+      {
+        client,
+        user: { id: '507f1f77bcf86cd799439099', role: 'recruiter' },
+      },
     )
 
     expect(result.answer).toContain(

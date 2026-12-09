@@ -1,5 +1,6 @@
 import Document from '../models/Document.js'
 import DocumentChunk from '../models/DocumentChunk.js'
+import { getDocumentAccessFilter } from './documentAccess.js'
 import HttpError from '../utils/HttpError.js'
 
 const maxQueryLength = 500
@@ -30,13 +31,15 @@ function validateResultLimit(limit) {
   }
 }
 
-export async function retrieveDocumentPassages(query, limit = defaultResultLimit) {
+export async function retrieveDocumentPassages(query, { limit = defaultResultLimit, user } = {}) {
   validateResultLimit(limit)
   const terms = normalizeKeywords(query)
+  const accessFilter = getDocumentAccessFilter(user)
   if (terms.length === 0) return []
 
   const chunks = await DocumentChunk.find({
     $text: { $search: terms.join(' ') },
+    ...accessFilter,
   })
     .sort({ score: { $meta: 'textScore' } })
     .select('documentId pageNumber chunkIndex text')
@@ -73,6 +76,7 @@ export async function retrieveDocumentPassages(query, limit = defaultResultLimit
   const documents = await Document.find({
     _id: { $in: [...documentIds.values()] },
     processingStatus: 'completed',
+    ...accessFilter,
   })
     .select('filename originalName')
     .lean()
@@ -86,6 +90,7 @@ export async function retrieveDocumentPassages(query, limit = defaultResultLimit
       documentId: String(document._id),
       filename: document.originalName || document.filename,
       pageNumber: chunk.pageNumber,
+      chunkIndex: chunk.chunkIndex,
       chunkId: String(chunk._id),
       text: chunk.text,
       score,

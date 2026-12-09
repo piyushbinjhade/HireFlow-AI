@@ -1,6 +1,6 @@
 # HireFlow AI
 
-HireFlow AI is a recruitment workspace built with React, Vite, Express, and MongoDB. The project includes the dashboard, job and candidate management, and a reviewed CSV candidate import workflow. Authentication is not implemented yet.
+HireFlow AI is a recruitment workspace built with React, Vite, Express, and MongoDB. It includes authenticated job and candidate management, reviewed CSV candidate import, policy PDF processing, and an AI assistant.
 
 ## Project structure
 
@@ -17,7 +17,7 @@ if (-not (Test-Path .\server\.env)) {
 }
 ```
 
-Set `MONGO_URI` to a reachable MongoDB connection string and `CLIENT_URL` to the frontend origin (the example uses `http://localhost:5173`). `PORT` defaults to `5000` when omitted. The API does not require the example JWT or Groq values in this phase.
+Set `MONGO_URI` to a reachable MongoDB connection string, `CLIENT_URL` to the frontend origin (the example uses `http://localhost:5173`), and replace the example `JWT_SECRET` with a cryptographically random value of at least 32 characters. `PORT` defaults to `5000` when omitted. The Groq values are needed only when using the AI assistant.
 
 The frontend reads its API base URL from `client/.env`. Create it from the example if needed:
 
@@ -50,6 +50,10 @@ npm run dev
 ```
 
 The API health endpoint is `http://localhost:5000/api/health`.
+
+### Authentication
+
+`POST /api/auth/register` creates recruiter accounts only. `POST /api/auth/login` issues a short-lived bearer token, and `GET /api/auth/me` returns the authenticated user. Recruitment and document APIs require authentication. Bootstrap the initial admin once using `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the process environment, then run `npm run bootstrap:admin` from `server/`. Public registration cannot create admins.
 
 ## API
 
@@ -110,6 +114,25 @@ Confirm accepts JSON containing the previewed row numbers and normalized data; p
 ```
 
 The server validates the data, referenced jobs, and duplicate emails again at confirmation. Only rows that pass are inserted. The response includes `importedRows`, `invalidRows`, `failedRows`, and per-row statuses (`imported`, `invalid`, or `failed`). Confirmation reports per-row results; it does not rely on the client to decide which rows are valid.
+
+### Policy PDF documents
+
+Authenticated recruiters can upload, list, search, and delete their own policy PDFs. Admins can list, search, and delete documents across recruiters. Ownership is assigned from the verified JWT user; request-supplied user IDs and roles are not used.
+
+Uploads accept one `.pdf` file with `application/pdf` MIME type, limited to 5 MB and 100 pages. The API also checks the PDF signature, extracts text one page at a time, and rejects malformed, unreadable, encrypted, or textless (scanned) PDFs. Uploaded bytes are processed in memory and are not saved to a public or permanent file directory. Document metadata and extracted chunks are stored separately in MongoDB. Chunks are about 800 characters with 150 characters of overlap and retain page and chunk indexes.
+
+Document retrieval uses normalized keyword matching and transparent lexical scores; it is **not semantic search**. Search returns at most 10 relevant passages with source filename, page, chunk index, and chunk ID. Recruiters can retrieve only their own documents; admins can retrieve across users.
+
+Endpoints (all require a bearer token):
+
+- `POST /api/documents/upload` - multipart form with one `file` field.
+- `GET /api/documents?page=1&limit=20` - paginated metadata; recruiters see their own documents and admins see all.
+- `POST /api/documents/search` - JSON `{ "query": "notice period policy", "limit": 5 }`; `limit` is optional and capped at 10.
+- `DELETE /api/documents/:id` - uploader or admin only.
+
+Upload and delete use MongoDB transactions on replica-set/sharded deployments. On standalone MongoDB, the API attempts compensating cleanup: upload failures remove inserted chunks and metadata, while deletes remove chunks before metadata. If cleanup itself fails, the document is marked `failed` where possible and remains retryable by its owner or an admin; this fallback is not fully atomic.
+
+Documents created before uploader ownership was added have no reliable owner assignment. They remain visible/searchable to admins; no automatic ownership migration is performed.
 
 Run the backend tests from `server/` with:
 

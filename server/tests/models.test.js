@@ -144,6 +144,8 @@ describe('Mongoose models', () => {
       originalName: 'resume.pdf',
       mimeType: 'application/pdf',
       size: 1024,
+      pageCount: 2,
+      uploadedBy: '507f1f77bcf86cd799439099',
     })
     await document.validate()
 
@@ -155,16 +157,28 @@ describe('Mongoose models', () => {
       originalName: 'resume.pdf',
       mimeType: 'text/plain',
       size: 6 * 1024 * 1024,
+      pageCount: 2,
+      uploadedBy: '507f1f77bcf86cd799439099',
       processingStatus: 'ready',
     }))
     expect(errors.mimeType).toBeDefined()
     expect(errors.size).toBeDefined()
     expect(errors.processingStatus).toBeDefined()
+
+    const missingOwnerErrors = await getValidationErrors(new Document({
+      filename: 'stored.pdf',
+      originalName: 'resume.pdf',
+      mimeType: 'application/pdf',
+      size: 1024,
+      pageCount: 2,
+    }))
+    expect(missingOwnerErrors.uploadedBy).toBeDefined()
   })
 
   test('validates chunk page/index fields and defines retrieval/deletion indexes', async () => {
     const chunk = new DocumentChunk({
       documentId: '507f1f77bcf86cd799439011',
+      uploadedBy: '507f1f77bcf86cd799439099',
       pageNumber: 2,
       chunkIndex: 0,
       text: 'Candidate experience text',
@@ -173,6 +187,7 @@ describe('Mongoose models', () => {
 
     const errors = await getValidationErrors(new DocumentChunk({
       documentId: '507f1f77bcf86cd799439011',
+      uploadedBy: '507f1f77bcf86cd799439099',
       pageNumber: 1.5,
       chunkIndex: -1,
       text: '',
@@ -184,6 +199,7 @@ describe('Mongoose models', () => {
     const indexes = DocumentChunk.schema.indexes().map(([fields]) => fields)
     expect(indexes).toEqual(expect.arrayContaining([
       { documentId: 1, chunkIndex: 1 },
+      { uploadedBy: 1, documentId: 1 },
       { text: 'text' },
     ]))
   })

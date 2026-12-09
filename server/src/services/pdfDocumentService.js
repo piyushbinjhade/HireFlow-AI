@@ -4,7 +4,7 @@ import HttpError from '../utils/HttpError.js'
 export const PDF_CHUNK_SIZE = 800
 export const PDF_CHUNK_OVERLAP = 150
 
-const maxPdfPages = 200
+const maxPdfPages = 100
 const maxExtractedCharacters = 2_000_000
 const headerSearchLength = 1024
 
@@ -69,7 +69,7 @@ export async function extractPdfPages(buffer) {
   }
 }
 
-export function chunkPdfPages(pages, documentId) {
+export function chunkPdfPages(pages, documentId, uploadedBy) {
   const chunks = []
   let chunkIndex = 0
   const step = PDF_CHUNK_SIZE - PDF_CHUNK_OVERLAP
@@ -83,6 +83,7 @@ export function chunkPdfPages(pages, documentId) {
       if (chunkText) {
         chunks.push({
           documentId,
+          uploadedBy,
           pageNumber: page.pageNumber,
           chunkIndex,
           text: chunkText,
