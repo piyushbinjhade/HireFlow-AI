@@ -1,0 +1,265 @@
+import Groq from 'groq-sdk'
+import HttpError from '../utils/HttpError.js'
+import {
+  executeRecruitmentTool,
+  recruitmentToolDefinitions,
+} from './recruitmentTools.js'
+
+const defaultModel = 'llama-3.3-70b-versatile'
+const maximumQuestionLength = 4000
+const maximumToolRounds = 3
+const maximumToolCalls = 6
+const systemMessage = [
+  'You are HireFlow AI, a read-only recruitment assistant.',
+  'Use the supplied recruitment tools before answering questions about current candidates, jobs, or recruitment statistics.',
+  'Answer recruitment facts only from successful tool results in this conversation.',
+  'If a tool returns no matching records or the retrieved evidence is insufficient, clearly say that the information is unavailable.',
+  'Never invent candidate or job facts, and never request or describe database queries.',
+  'Candidate tool results are anonymized. Do not claim names, contact details, employer details, resume links, or record identifiers.',
+].join(' ')
+const allowedToolNames = new Set(recruitmentToolDefinitions.map((tool) => tool.function.name))
+const unavailableAnswer = 'I could not find enough verified recruitment information to answer that. Please try a more specific question.'
+
+let cachedClient
+let cachedApiKey
+
+function exposedAIError(statusCode, message) {
+  const error = new HttpError(statusCode, message)
+  error.exposeMessage = true
+  return error
+}
+
+function getGroqClient() {
+  const apiKey = process.env.GROQ_API_KEY?.trim()
+  if (!apiKey || apiKey === 'your_groq_api_key') {
+    throw exposedAIError(503, 'GROQ_API_KEY is not configured')
+  }
+
+  if (!cachedClient || cachedApiKey !== apiKey) {
+    cachedClient = new Groq({ apiKey, maxRetries: 1, timeout: 20000 })
+    cachedApiKey = apiKey
+  }
+  return cachedClient
+}
+
+function anonymizeToolResult(name, result) {
+  if (name === 'searchCandidates') {
+    return {
+      count: result.count,
+      results: result.results.map((candidate, index) => ({
+        resultNumber: index + 1,
+        skills: candidate.skills,
+        experience: candidate.experience,
+        noticePeriod: candidate.noticePeriod,
+        stage: candidate.stage,
+      })),
+    }
+  }
+
+  if (name === 'getCandidateDetails') {
+    const candidate = result.candidate
+    return {
+      profile: {
+        skills: candidate.skills,
+        experience: candidate.experience,
+        noticePeriod: candidate.noticePeriod,
+        stage: candidate.stage,
+      },
+    }
+  }
+
+  if (name === 'searchJobs') {
+    return {
+      count: result.count,
+      results: result.results.map((job) => ({
+        title: job.title,
+        department: job.department,
+        status: job.status,
+      })),
+    }
+  }
+
+  return result
+}
+
+function parseToolArguments(rawArguments) {
+  if (typeof rawArguments !== 'string' || rawArguments.length > 10000) {
+    return { error: 'Tool arguments must be a JSON object under 10 KB' }
+  }
+
+  try {
+    const parsedArguments = JSON.parse(rawArguments)
+    if (!parsedArguments || typeof parsedArguments !== 'object' || Array.isArray(parsedArguments)) {
+      return { error: 'Tool arguments must be a JSON object' }
+    }
+    return { arguments: parsedArguments }
+  } catch (error) {
+    if (error instanceof SyntaxError) return { error: 'Tool arguments must contain valid JSON' }
+    throw error
+  }
+}
+
+function addSource(sources, type, id, label) {
+  if (typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id) || typeof label !== 'string' || !label.trim()) {
+    return
+  }
+
+  const key = `${type}:${id.toLowerCase()}`
+  if (!sources.has(key)) {
+    sources.set(key, { type, id, label: label.trim() })
+  }
+}
+
+function collectSources(name, result, sources) {
+  if (name === 'searchCandidates') {
+    for (const candidate of result.results || []) {
+      if (typeof candidate.name === 'string' && candidate.name.trim()) {
+        addSource(sources, 'candidate', candidate.id, `Candidate: ${candidate.name}`)
+      }
+    }
+  } else if (name === 'getCandidateDetails' && result.candidate) {
+    if (typeof result.candidate.name === 'string' && result.candidate.name.trim()) {
+      addSource(sources, 'candidate', result.candidate.id, `Candidate: ${result.candidate.name}`)
+    }
+  } else if (name === 'searchJobs') {
+    for (const job of result.results || []) {
+      if (typeof job.title === 'string' && job.title.trim()) {
+        addSource(sources, 'job', job.id, `Job: ${job.title}`)
+      }
+    }
+  }
+}
+
+function hasRetrievedEvidence(name, result) {
+  if (name === 'getRecruitmentStats') return true
+  if (name === 'getCandidateDetails') return Boolean(result.candidate?.id)
+  return Array.isArray(result.results) && result.results.length > 0
+}
+
+function getToolRecordCount(name, result) {
+  if (name === 'getRecruitmentStats') return 0
+  if (name === 'getCandidateDetails') return result.candidate ? 1 : 0
+  return Array.isArray(result.results) ? result.results.length : 0
+}
+
+async function createCompletion(groqClient, request) {
+  try {
+    return await groqClient.chat.completions.create(request)
+  } catch (error) {
+    const statusCode = Number(error?.status || error?.statusCode)
+    if (statusCode === 429) {
+      throw exposedAIError(429, 'The AI service is rate limited. Please try again shortly.')
+    }
+    if (statusCode === 401 || statusCode === 403) {
+      throw exposedAIError(503, 'The AI service is not configured correctly.')
+    }
+    throw exposedAIError(502, 'The AI service could not complete the request.')
+  }
+}
+
+export async function answerRecruitmentQuestion(question, { client, model } = {}) {
+  if (typeof question !== 'string' || !question.trim() || question.trim().length > maximumQuestionLength) {
+    throw new HttpError(400, `Question must contain 1 to ${maximumQuestionLength} characters`)
+  }
+
+  const groqClient = client || getGroqClient()
+  const selectedModel = model || process.env.GROQ_MODEL?.trim() || defaultModel
+  const messages = [
+    { role: 'system', content: systemMessage },
+    { role: 'user', content: question.trim() },
+  ]
+  let toolCallCount = 0
+  let retrievedEvidence = false
+  const sources = new Map()
+  const toolCallsMetadata = []
+
+  for (let round = 0; round <= maximumToolRounds; round += 1) {
+    const completion = await createCompletion(groqClient, {
+      model: selectedModel,
+      messages,
+      tools: recruitmentToolDefinitions,
+      tool_choice: 'auto',
+      parallel_tool_calls: false,
+      temperature: 0.2,
+      max_tokens: 700,
+    })
+    const assistantMessage = completion.choices?.[0]?.message
+    if (!assistantMessage) throw exposedAIError(502, 'The AI service returned an empty completion.')
+
+    const toolCalls = assistantMessage.tool_calls || []
+    if (!Array.isArray(toolCalls)) {
+      throw exposedAIError(502, 'The AI service returned malformed tool calls.')
+    }
+    if (toolCalls.length === 0) {
+      if (typeof assistantMessage.content !== 'string' || !assistantMessage.content.trim()) {
+        throw exposedAIError(502, 'The AI service returned an empty answer.')
+      }
+      return {
+        answer: retrievedEvidence ? assistantMessage.content.trim() : unavailableAnswer,
+        sources: [...sources.values()],
+        toolCalls: toolCallsMetadata,
+      }
+    }
+
+    if (round === maximumToolRounds) {
+      throw exposedAIError(502, 'The AI service exceeded the allowed tool-call iterations.')
+    }
+
+    toolCallCount += toolCalls.length
+    if (toolCallCount > maximumToolCalls) {
+      throw exposedAIError(502, 'The AI service exceeded the allowed number of tool calls.')
+    }
+
+    messages.push(assistantMessage)
+    for (const toolCall of toolCalls) {
+      const toolName = toolCall.function?.name
+      if (typeof toolCall.id !== 'string' || !toolCall.id || typeof toolName !== 'string') {
+        throw exposedAIError(502, 'The AI service returned an invalid tool call.')
+      }
+      const parsed = parseToolArguments(toolCall.function?.arguments)
+      let toolResult
+      let metadata = { name: toolName, success: false, recordsReturned: 0 }
+
+      if (parsed.error) {
+        toolResult = { success: false, error: parsed.error }
+        metadata.error = 'Malformed tool arguments'
+      } else if (!allowedToolNames.has(toolName)) {
+        toolResult = { success: false, error: 'Unsupported recruitment tool' }
+        metadata.error = 'Unsupported tool'
+      } else {
+        try {
+          const result = await executeRecruitmentTool(toolName, parsed.arguments)
+          collectSources(toolName, result, sources)
+          retrievedEvidence = retrievedEvidence || hasRetrievedEvidence(toolName, result)
+          metadata = {
+            ...metadata,
+            success: true,
+            recordsReturned: getToolRecordCount(toolName, result),
+          }
+          toolResult = {
+            success: true,
+            data: anonymizeToolResult(toolName, result),
+          }
+        } catch (error) {
+          if (error instanceof HttpError && error.statusCode < 500) {
+            toolResult = { success: false, error: error.message }
+            metadata.error = error.statusCode === 404
+              ? 'No matching record'
+              : 'Tool arguments were rejected'
+          } else {
+            throw error
+          }
+        }
+      }
+
+      toolCallsMetadata.push(metadata)
+      messages.push({
+        role: 'tool',
+        tool_call_id: toolCall.id,
+        content: JSON.stringify(toolResult),
+      })
+    }
+  }
+
+  throw exposedAIError(502, 'The AI service did not finish its answer within the tool-call limit.')
+}
