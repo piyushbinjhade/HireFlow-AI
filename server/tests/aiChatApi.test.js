@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 import request from 'supertest'
 import {
   issueTestToken,
@@ -6,6 +6,7 @@ import {
   testJwtSecret,
   withAuth,
 } from './authTestUtils.js'
+import HttpError from '../src/utils/HttpError.js'
 
 const createCompletion = jest.fn()
 const executeRecruitmentTool = jest.fn()
@@ -15,7 +16,7 @@ const recruitmentToolDefinitions = [
   'getCandidateDetails',
   'getRecruitmentStats',
   'searchPolicyDocuments',
-  'proposeCandidateStageChange',
+  'proposeCandidateStageUpdate',
 ].map((name) => ({ type: 'function', function: { name } }))
 class MockGroq {
   constructor() {
@@ -65,6 +66,10 @@ beforeEach(() => {
   mockAuthenticatedUser(User)
   createCompletion.mockReset()
   executeRecruitmentTool.mockReset()
+})
+
+afterEach(() => {
+  jest.restoreAllMocks()
 })
 
 describe('POST /api/ai/chat', () => {
@@ -121,6 +126,7 @@ describe('POST /api/ai/chat', () => {
         { name: 'searchCandidates', success: true, recordsReturned: 1 },
         { name: 'searchJobs', success: true, recordsReturned: 1 },
       ],
+      proposals: [],
     })
     expect(createCompletion).toHaveBeenCalledTimes(3)
     expect(createCompletion.mock.calls[0][0].model).toBe('test-model')
@@ -129,8 +135,9 @@ describe('POST /api/ai/chat', () => {
       .filter((message) => message.role === 'tool')
     const candidateToolResult = sentToolResults
       .find((message) => message.tool_call_id === 'candidate-call')
-    expect(candidateToolResult.content).not.toContain(candidateId)
-    expect(candidateToolResult.content).not.toContain('Ada Lovelace')
+    expect(candidateToolResult.content).toContain(candidateId)
+    expect(candidateToolResult.content).toContain('Ada Lovelace')
+    expect(candidateToolResult.content).not.toContain('ada@example.com')
   })
 
   test('disables parallel tools and executes returned tool calls sequentially', async () => {
@@ -255,7 +262,7 @@ describe('POST /api/ai/chat', () => {
     createCompletion
       .mockResolvedValueOnce(completionWithTools(
         toolCall(
-          'proposeCandidateStageChange',
+          'proposeCandidateStageUpdate',
           { candidateId, newStage: 'Interview' },
           'proposal-call',
         ),
@@ -263,6 +270,8 @@ describe('POST /api/ai/chat', () => {
       .mockResolvedValueOnce(finalCompletion('The candidate was moved to interview.'))
     executeRecruitmentTool.mockResolvedValue({
       actionId: '507f1f77bcf86cd799439012',
+      candidateId,
+      candidateName: 'Taylor Reed',
       status: 'pending',
       oldStage: 'Applied',
       newStage: 'Interview',
@@ -278,20 +287,233 @@ describe('POST /api/ai/chat', () => {
     expect(response.status).toBe(200)
     expect(response.body.data.answer).toMatch(/pending recruiter\/admin approval/i)
     expect(response.body.data.answer).toMatch(/no candidate stage has been changed/i)
+    expect(response.body.data.proposals).toEqual([{
+      actionId: '507f1f77bcf86cd799439012',
+      candidateId,
+      candidateName: 'Taylor Reed',
+      oldStage: 'Applied',
+      newStage: 'Interview',
+      status: 'pending',
+    }])
     expect(executeRecruitmentTool).toHaveBeenCalledWith(
-      'proposeCandidateStageChange',
+      'proposeCandidateStageUpdate',
       { candidateId, newStage: 'Interview' },
       { user: { id: userId, name: 'Test Recruiter', email: 'recruiter@example.com', role: 'recruiter' } },
     )
+    const proposalToolMessage = createCompletion.mock.calls[1][0].messages
+      .find((message) => message.role === 'tool')
+    expect(proposalToolMessage.content).not.toContain(candidateId)
+    expect(proposalToolMessage.content).not.toContain('Taylor Reed')
+    expect(proposalToolMessage.content).not.toContain('507f1f77bcf86cd799439012')
     expect(createCompletion.mock.calls[0][0].tools.map((tool) => tool.function.name))
       .not.toContain('approveAction')
+  })
+
+  test('searches by name, waits for the unique result, then returns proposal metadata', async () => {
+    const candidateId = '507f191e810c19729de860ea'
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('searchCandidates', { name: 'Clan' }, 'candidate-search'),
+      ))
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall(
+          'proposeCandidateStageUpdate',
+          { candidateId, newStage: 'Interview' },
+          'stage-proposal',
+        ),
+      ))
+      .mockResolvedValueOnce(finalCompletion('The candidate was moved to interview.'))
+    executeRecruitmentTool.mockImplementation(async (name, args) => {
+      if (name === 'searchCandidates') {
+        expect(args).toEqual({ name: 'Clan' })
+        return {
+          count: 1,
+          limit: 2,
+          results: [{
+            id: candidateId,
+            name: 'Clan Reed',
+            skills: ['React'],
+            experience: 3,
+            noticePeriod: 14,
+            stage: 'Applied',
+            jobId: null,
+          }],
+        }
+      }
+
+      expect(name).toBe('proposeCandidateStageUpdate')
+      expect(args).toEqual({ candidateId, newStage: 'Interview' })
+      return {
+        actionId: '507f1f77bcf86cd799439012',
+        candidateId,
+        candidateName: 'Clan Reed',
+        status: 'pending',
+        oldStage: 'Applied',
+        newStage: 'Interview',
+      }
+    })
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'Move Clan to interview stage' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(/Clan Reed from Applied to Interview/i)
+    expect(response.body.data.answer).toMatch(/pending recruiter\/admin approval/i)
+    expect(response.body.data.answer).toMatch(/no candidate stage has been changed/i)
+    expect(response.body.data.proposals).toEqual([{
+      actionId: '507f1f77bcf86cd799439012',
+      candidateId,
+      candidateName: 'Clan Reed',
+      oldStage: 'Applied',
+      newStage: 'Interview',
+      status: 'pending',
+    }])
+    expect(executeRecruitmentTool.mock.calls.map(([name]) => name)).toEqual([
+      'searchCandidates',
+      'proposeCandidateStageUpdate',
+    ])
+    const candidateSearchResult = createCompletion.mock.calls[1][0].messages
+      .find((message) => message.role === 'tool' && message.tool_call_id === 'candidate-search')
+    expect(candidateSearchResult.content).toContain(candidateId)
+    expect(candidateSearchResult.content).toContain('Clan Reed')
+    expect(createCompletion.mock.calls[0][0].messages[0].content)
+      .toMatch(/first call searchCandidates with the supplied name and wait for its result/i)
+    expect(createCompletion.mock.calls[0][0].parallel_tool_calls).toBe(false)
+  })
+
+  test('does not return the generic fallback for a stage request when Groq skips tool calls', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    createCompletion.mockResolvedValueOnce(
+      finalCompletion('I could not find enough verified recruitment information to answer that.'),
+    )
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'Move Clan to interview stage' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(/could not verify the candidate/i)
+    expect(response.body.data.answer).not.toMatch(/could not find enough verified/i)
+    expect(response.body.data.proposals).toEqual([])
+    expect(response.body.data.toolCalls).toEqual([])
+    expect(warning).toHaveBeenCalledWith(
+      'AI stage-change request returned without tool calls',
+      { model: 'test-model' },
+    )
+  })
+
+  test('asks the recruiter to check the name when no candidate matches', async () => {
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('searchCandidates', { name: 'Clan' }, 'candidate-search'),
+      ))
+      .mockResolvedValueOnce(finalCompletion('I could not find enough verified recruitment information.'))
+    executeRecruitmentTool.mockResolvedValue({ count: 0, limit: 2, results: [] })
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'Move Clan to interview stage' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(/couldn't find a candidate named "Clan"/i)
+    expect(response.body.data.answer).toMatch(/check the candidate's name/i)
+    expect(response.body.data.proposals).toEqual([])
+    expect(executeRecruitmentTool).toHaveBeenCalledTimes(1)
+  })
+
+  test('does not propose when multiple candidates match the supplied name', async () => {
+    const candidates = [
+      { id: candidateId, name: 'Clan Reed', stage: 'Applied' },
+      { id: '507f1f77bcf86cd799439011', name: 'Clan Wright', stage: 'Screening' },
+    ]
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('searchCandidates', { name: 'Clan' }, 'candidate-search'),
+      ))
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall(
+          'proposeCandidateStageUpdate',
+          { candidateId, newStage: 'Interview' },
+          'stage-proposal',
+        ),
+      ))
+      .mockResolvedValueOnce(finalCompletion('The candidate was moved to interview.'))
+    executeRecruitmentTool.mockResolvedValue({
+      count: 2,
+      limit: 2,
+      results: candidates.map((candidate) => ({
+        ...candidate,
+        skills: [],
+        experience: 0,
+        noticePeriod: null,
+        jobId: null,
+      })),
+    })
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'Move Clan to interview stage' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(/multiple candidates match "Clan"/i)
+    expect(response.body.data.answer).toMatch(/identify the correct candidate/i)
+    expect(response.body.data.proposals).toEqual([])
+    expect(executeRecruitmentTool).toHaveBeenCalledTimes(1)
+    expect(response.body.data.toolCalls[1]).toMatchObject({
+      name: 'proposeCandidateStageUpdate',
+      success: false,
+      error: 'Unique candidate search required',
+    })
+  })
+
+  test('explains proposal creation failure without claiming a proposal exists', async () => {
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('searchCandidates', { name: 'Clan' }, 'candidate-search'),
+      ))
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall(
+          'proposeCandidateStageUpdate',
+          { candidateId, newStage: 'Interview' },
+          'stage-proposal',
+        ),
+      ))
+      .mockResolvedValueOnce(finalCompletion('The candidate was moved to interview.'))
+    executeRecruitmentTool.mockImplementation(async (name) => {
+      if (name === 'searchCandidates') {
+        return {
+          count: 1,
+          limit: 2,
+          results: [{
+            id: candidateId,
+            name: 'Clan Reed',
+            skills: [],
+            experience: 0,
+            noticePeriod: null,
+            stage: 'Applied',
+            jobId: null,
+          }],
+        }
+      }
+      throw new HttpError(409, 'Candidate is already in Interview')
+    })
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'Move Clan to interview stage' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(/Candidate is already in Interview/i)
+    expect(response.body.data.answer).toMatch(/No proposal was created/i)
+    expect(response.body.data.answer).not.toMatch(/pending your approval/i)
+    expect(response.body.data.proposals).toEqual([])
+    expect(response.body.data.toolCalls[1]).toMatchObject({
+      name: 'proposeCandidateStageUpdate',
+      success: false,
+    })
   })
 
   test('requires authentication before the AI can invoke any tools', async () => {
     createCompletion
       .mockResolvedValueOnce(completionWithTools(
         toolCall(
-          'proposeCandidateStageChange',
+          'proposeCandidateStageUpdate',
           { candidateId, newStage: 'Interview' },
           'proposal-call',
         ),

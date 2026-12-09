@@ -293,6 +293,128 @@
   line-height: 1.5;
 }
 
+.assistant-proposals {
+  display: grid;
+  gap: 9px;
+  margin-top: 6px;
+  padding: 13px;
+  border: 1px solid #e8e5f7;
+  border-radius: 10px;
+  background: #fcfbff;
+}
+
+.assistant-proposals-heading,
+.assistant-proposal-topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.assistant-proposals-heading h2 {
+  margin: 0;
+  color: #41415a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.assistant-proposals-heading p {
+  margin: 4px 0 0;
+  color: #858598;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.assistant-proposals-heading > svg {
+  flex: 0 0 auto;
+  color: #7965e9;
+}
+
+.assistant-proposal-card {
+  display: grid;
+  gap: 8px;
+  padding: 11px;
+  border: 1px solid #ececf3;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.assistant-proposal-topline > strong {
+  min-width: 0;
+  color: #44445b;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.assistant-proposal-status {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #fff5df;
+  color: #9a6a13;
+  font-size: 9px;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+
+.assistant-proposal-status-executed {
+  background: #e8f6f1;
+  color: #39836b;
+}
+
+.assistant-proposal-status-rejected,
+.assistant-proposal-status-failed {
+  background: #fff0f1;
+  color: #a63e4d;
+}
+
+.assistant-proposal-card > p,
+.assistant-action-feedback,
+.assistant-action-error {
+  margin: 0;
+  color: #66667c;
+  font-size: 10px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.assistant-proposal-card > p strong {
+  color: #41415a;
+  font-weight: 650;
+}
+
+.assistant-proposal-card > .assistant-proposal-stale {
+  color: #a36424;
+}
+
+.assistant-action-feedback {
+  color: #39836b;
+}
+
+.assistant-action-error {
+  color: #a63e4d;
+}
+
+.assistant-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.assistant-proposal-actions .button {
+  min-height: 31px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 10px;
+}
+
+.assistant-proposal-actions .button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .assistant-typing {
   min-height: 33px;
   display: flex;

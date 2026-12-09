@@ -103,13 +103,13 @@ describe('Mongoose models', () => {
   test('validates action types, statuses, stages, and audit events', async () => {
     const action = new Action({
       candidateId: '507f191e810c19729de860ea',
-      proposedBy: 'recruiter-1',
-      actionType: 'candidate_stage_change',
+      proposedBy: '507f1f77bcf86cd799439099',
+      actionType: 'updateCandidateStage',
       oldValue: 'Applied',
       newValue: 'Interview',
       auditEvents: [{
         event: 'proposed',
-        actorId: 'recruiter-1',
+        actorId: '507f1f77bcf86cd799439099',
         actorRole: 'recruiter',
         metadata: { source: 'api' },
       }],
@@ -120,12 +120,16 @@ describe('Mongoose models', () => {
 
     const errors = await getValidationErrors(new Action({
       candidateId: '507f191e810c19729de860ea',
-      proposedBy: 'recruiter-1',
+      proposedBy: '507f1f77bcf86cd799439099',
       actionType: 'database_update',
       oldValue: 'Applied',
       newValue: 'Promoted',
       status: 'approved-by-ai',
-      auditEvents: [{ event: 'executed-by-ai', actorId: 'model', actorRole: 'ai' }],
+      auditEvents: [{
+        event: 'executed-by-ai',
+        actorId: '507f1f77bcf86cd799439099',
+        actorRole: 'ai',
+      }],
     }))
     for (const field of ['actionType', 'newValue', 'status', 'auditEvents.0.event']) {
       expect(errors[field]).toBeDefined()
@@ -135,7 +139,10 @@ describe('Mongoose models', () => {
     expect(indexes).toEqual(expect.arrayContaining([
       { status: 1, createdAt: -1 },
       { candidateId: 1, createdAt: -1 },
+      { proposedBy: 1, createdAt: -1 },
     ]))
+    expect(Action.schema.path('proposedBy').options.ref).toBe('User')
+    expect(Action.schema.path('reviewedBy').options.ref).toBe('User')
   })
 
   test('validates document metadata and processing status', async () => {

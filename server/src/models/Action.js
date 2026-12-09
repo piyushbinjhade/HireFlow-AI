@@ -3,6 +3,7 @@ import Candidate from './Candidate.js'
 
 const candidateStages = Candidate.schema.path('stage').enumValues
 const actionStatuses = ['pending', 'approved', 'rejected', 'executed', 'failed']
+const supportedActionTypes = ['updateCandidateStage', 'candidate_stage_change']
 
 const auditEventSchema = new mongoose.Schema(
   {
@@ -12,10 +13,9 @@ const auditEventSchema = new mongoose.Schema(
       required: true,
     },
     actorId: {
-      type: String,
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
       required: true,
-      trim: true,
-      maxlength: 255,
     },
     actorRole: {
       type: String,
@@ -44,14 +44,13 @@ const actionSchema = new mongoose.Schema(
       required: true,
     },
     proposedBy: {
-      type: String,
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
       required: true,
-      trim: true,
-      maxlength: 255,
     },
     actionType: {
       type: String,
-      enum: ['candidate_stage_change'],
+      enum: supportedActionTypes,
       required: true,
     },
     oldValue: {
@@ -70,10 +69,11 @@ const actionSchema = new mongoose.Schema(
       default: 'pending',
       required: true,
     },
-    approvedBy: { type: String, trim: true, maxlength: 255 },
-    approvedAt: Date,
-    rejectedBy: { type: String, trim: true, maxlength: 255 },
-    rejectedAt: Date,
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    reviewedAt: Date,
     executedAt: Date,
     failedAt: Date,
     failureReason: { type: String, trim: true, maxlength: 500 },
@@ -87,6 +87,7 @@ const actionSchema = new mongoose.Schema(
 
 actionSchema.index({ status: 1, createdAt: -1 })
 actionSchema.index({ candidateId: 1, createdAt: -1 })
+actionSchema.index({ proposedBy: 1, createdAt: -1 })
 
 const Action = mongoose.models.Action || mongoose.model('Action', actionSchema)
 

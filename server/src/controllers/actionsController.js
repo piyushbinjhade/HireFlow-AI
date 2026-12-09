@@ -8,11 +8,14 @@ import {
 import { selectAllowedFields } from '../utils/requestValidation.js'
 
 export const proposeAction = asyncHandler(async (req, res) => {
-  const action = await createCandidateStageProposal(req.body, req.user, 'api')
+  const { action, candidateName } = await createCandidateStageProposal(req.body, req.user, 'api')
   res.status(201).json({
     success: true,
     message: 'Candidate stage change proposed for approval',
-    data: action,
+    data: {
+      ...action.toObject(),
+      candidateName,
+    },
   })
 })
 

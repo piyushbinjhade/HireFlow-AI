@@ -65,6 +65,19 @@ The API health endpoint is `http://localhost:5000/api/health`.
 
 Job lists support `search` and `status` filters. Candidate lists support `search`, `stage`, and `jobId` filters plus `page` and `limit` pagination (default 1 and 20; maximum limit 100). Responses use `success`, `message`, and `data` fields. Deleting a job with linked candidates returns `409` to avoid orphaning their references.
 
+### Human-approved AI actions
+
+The assistant may call the allowlisted `proposeCandidateStageUpdate` tool, which creates a pending candidate stage proposal only. The tool accepts a candidate ID and a stage from the Candidate model enum; it cannot approve or directly execute a change.
+
+All action endpoints require an authenticated recruiter or admin bearer token:
+
+- `POST /api/actions/propose` with `{ "candidateId": "...", "newStage": "Interview" }`
+- `GET /api/actions/pending`
+- `POST /api/actions/:id/approve`
+- `POST /api/actions/:id/reject` with an optional `{ "reason": "..." }`
+
+Candidate records have no per-user owner field, so recruiters and admins share workspace-wide candidate access, consistent with the existing candidate APIs. Approval atomically claims only a pending action and updates the candidate only when its current stage still equals the proposal's recorded `oldValue`. Repeated approvals and stale proposals conflict; stale proposals are marked failed. Rejection changes only the proposal. Audit events record the verified user and each lifecycle transition. The legacy `candidate_stage_change` action type remains readable so existing pending proposals can still be reviewed; new proposals use `updateCandidateStage`.
+
 ### Candidate CSV import
 
 Preview accepts `multipart/form-data` with a single `.csv` file in the `file` field. The upload is held in memory only, limited to 2 MB and 5,000 candidate rows. The CSV must include `name` and `email`; supported columns are `name`, `email`, `phone`, `skills`, `experience`, `currentCompany`, `noticePeriod`, and `jobId`. Skills may be separated by commas or semicolons.

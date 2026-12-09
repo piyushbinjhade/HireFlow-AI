@@ -30,8 +30,8 @@ function pendingAction(overrides = {}) {
   return {
     _id: actionId,
     candidateId,
-    proposedBy: 'creator-1',
-    actionType: 'candidate_stage_change',
+    proposedBy: testUserId,
+    actionType: 'updateCandidateStage',
     oldValue: 'Applied',
     newValue: 'Interview',
     status: 'pending',
@@ -50,10 +50,10 @@ afterEach(() => {
 
 describe('/api/actions', () => {
   test('approves a pending proposal and conditionally updates only the expected candidate stage', async () => {
-    const action = pendingAction()
+    const action = pendingAction({ actionType: 'candidate_stage_change' })
     jest.spyOn(Action, 'findById').mockResolvedValue(action)
     const { query } = candidateLookup({ _id: candidateId, stage: 'Applied' })
-    const approvedAction = { ...action, status: 'approved', approvedBy: 'reviewer-1' }
+    const approvedAction = { ...action, status: 'approved', reviewedBy: testUserId }
     const executedAction = { ...approvedAction, status: 'executed' }
     const findOneAndUpdate = jest.spyOn(Action, 'findOneAndUpdate')
       .mockResolvedValueOnce(approvedAction)
@@ -77,7 +77,7 @@ describe('/api/actions', () => {
       expect.objectContaining({
         $set: expect.objectContaining({
           status: 'approved',
-          approvedBy: testUserId,
+          reviewedBy: testUserId,
         }),
       }),
       { new: true, runValidators: true },
@@ -125,6 +125,33 @@ describe('/api/actions', () => {
     )
   })
 
+  test('marks a proposal failed when the candidate stage was already changed', async () => {
+    const action = pendingAction()
+    jest.spyOn(Action, 'findById').mockResolvedValue(action)
+    candidateLookup({ _id: candidateId, stage: 'Screening' })
+    const actionUpdate = jest.spyOn(Action, 'findOneAndUpdate').mockResolvedValue({
+      ...action,
+      status: 'failed',
+    })
+    const candidateUpdate = jest.spyOn(Candidate, 'findOneAndUpdate')
+
+    const response = await withAuth(
+      request(app).post(`/api/actions/${actionId}/approve`),
+      { token: tokenFor() },
+    )
+
+    expect(response.status).toBe(409)
+    expect(response.body.message).toMatch(/changed after this proposal/i)
+    expect(candidateUpdate).not.toHaveBeenCalled()
+    expect(actionUpdate).toHaveBeenCalledWith(
+      { _id: actionId, status: { $in: ['pending'] } },
+      expect.objectContaining({
+        $set: expect.objectContaining({ status: 'failed' }),
+      }),
+      { new: true, runValidators: true },
+    )
+  })
+
   test('rejects repeated approval and prevents a second candidate update', async () => {
     jest.spyOn(Action, 'findById').mockResolvedValue(pendingAction({ status: 'executed' }))
     const candidateLookupSpy = jest.spyOn(Candidate, 'findById')
@@ -140,12 +167,22 @@ describe('/api/actions', () => {
     expect(candidateUpdate).not.toHaveBeenCalled()
   })
 
-  test('requires authentication and recruiter/admin authorization for review endpoints', async () => {
+  test('requires authentication and recruiter/admin authorization for pending and review endpoints', async () => {
     const findById = jest.spyOn(Action, 'findById')
+    const findPending = jest.spyOn(Action, 'find')
     const missingToken = await request(app).post(`/api/actions/${actionId}/approve`)
+    const missingPending = await request(app).get('/api/actions/pending')
     mockAuthenticatedUser(User, { role: 'viewer' })
     const unauthorizedRole = await withAuth(
       request(app).post(`/api/actions/${actionId}/approve`),
+      { token: tokenFor() },
+    )
+    const unauthorizedReject = await withAuth(
+      request(app).post(`/api/actions/${actionId}/reject`),
+      { token: tokenFor() },
+    )
+    const unauthorizedPending = await withAuth(
+      request(app).get('/api/actions/pending'),
       { token: tokenFor() },
     )
     const nonExpiringToken = jwt.sign(
@@ -159,9 +196,13 @@ describe('/api/actions', () => {
     )
 
     expect(missingToken.status).toBe(401)
+    expect(missingPending.status).toBe(401)
     expect(unauthorizedRole.status).toBe(403)
+    expect(unauthorizedReject.status).toBe(403)
+    expect(unauthorizedPending.status).toBe(403)
     expect(missingExpiry.status).toBe(401)
     expect(findById).not.toHaveBeenCalled()
+    expect(findPending).not.toHaveBeenCalled()
   })
 
   test('rejects a pending proposal and records the rejecting reviewer', async () => {
@@ -170,9 +211,10 @@ describe('/api/actions', () => {
     const rejectedAction = {
       ...action,
       status: 'rejected',
-      rejectedBy: 'reviewer-1',
+      reviewedBy: testUserId,
     }
     const actionUpdate = jest.spyOn(Action, 'findOneAndUpdate').mockResolvedValue(rejectedAction)
+    const candidateUpdate = jest.spyOn(Candidate, 'findOneAndUpdate')
 
     const response = await withAuth(
       request(app).post(`/api/actions/${actionId}/reject`),
@@ -186,7 +228,7 @@ describe('/api/actions', () => {
       expect.objectContaining({
         $set: expect.objectContaining({
           status: 'rejected',
-          rejectedBy: testUserId,
+          reviewedBy: testUserId,
         }),
         $push: {
           auditEvents: expect.objectContaining({
@@ -198,10 +240,11 @@ describe('/api/actions', () => {
       }),
       { new: true, runValidators: true },
     )
+    expect(candidateUpdate).not.toHaveBeenCalled()
   })
 
   test('creates an authenticated pending proposal from server-read candidate state only', async () => {
-    candidateLookup({ _id: candidateId, stage: 'Applied' })
+    candidateLookup({ _id: candidateId, name: 'Taylor Reed', stage: 'Applied' })
     const actionSave = jest.spyOn(Action.prototype, 'save').mockImplementation(async function () {
       this._id = actionId
       return this
@@ -220,13 +263,32 @@ describe('/api/actions', () => {
       oldValue: 'Applied',
       newValue: 'Interview',
       status: 'pending',
+      candidateName: 'Taylor Reed',
     })
     expect(actionSave.mock.contexts[0].auditEvents[0]).toMatchObject({
       event: 'proposed',
-      actorId: testUserId,
       metadata: { source: 'api', oldValue: 'Applied', newValue: 'Interview' },
     })
+    expect(String(actionSave.mock.contexts[0].auditEvents[0].actorId)).toBe(testUserId)
     expect(candidateUpdate).not.toHaveBeenCalled()
+  })
+
+  test('rejects invalid candidate IDs and stages before reading or changing candidates', async () => {
+    const candidateFind = jest.spyOn(Candidate, 'findById')
+    const actionSave = jest.spyOn(Action.prototype, 'save')
+    const invalidId = await withAuth(
+      request(app).post('/api/actions/propose'),
+      { token: tokenFor() },
+    ).send({ candidateId: 'invalid', newStage: 'Interview' })
+    const invalidStage = await withAuth(
+      request(app).post('/api/actions/propose'),
+      { token: tokenFor() },
+    ).send({ candidateId, newStage: 'Promoted' })
+
+    expect(invalidId.status).toBe(400)
+    expect(invalidStage.status).toBe(400)
+    expect(candidateFind).not.toHaveBeenCalled()
+    expect(actionSave).not.toHaveBeenCalled()
   })
 
   test('requires authentication and rejects client-supplied state or action metadata', async () => {

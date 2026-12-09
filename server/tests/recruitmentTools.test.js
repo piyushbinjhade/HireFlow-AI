@@ -76,6 +76,26 @@ describe('allowlisted recruitment tools', () => {
     expect(find).not.toHaveBeenCalled()
   })
 
+  test('searchCandidates supports partial name matching and checks at least two rows for ambiguity', async () => {
+    const candidateId = new mongoose.Types.ObjectId()
+    const chain = createFindChain([{
+      _id: candidateId,
+      name: 'Clan Reed',
+      skills: [],
+      stage: 'Applied',
+    }])
+    const find = jest.spyOn(Candidate, 'find').mockReturnValue(chain)
+
+    await expect(searchCandidates({ name: ' Clan ', limit: 1 })).resolves.toMatchObject({
+      count: 1,
+      limit: 2,
+      results: [{ id: String(candidateId), name: 'Clan Reed', stage: 'Applied' }],
+    })
+    expect(find).toHaveBeenCalledWith({ name: /Clan/i })
+    expect(chain.limit).toHaveBeenCalledWith(2)
+    expect(chain.select).toHaveBeenCalledWith('_id name skills experience noticePeriod stage jobId')
+  })
+
   test('searchJobs combines title, department, and status filters and caps results', async () => {
     const chain = createFindChain([])
     const find = jest.spyOn(Job, 'find').mockReturnValue(chain)
@@ -239,20 +259,42 @@ describe('allowlisted recruitment tools', () => {
       'getCandidateDetails',
       'getRecruitmentStats',
       'searchPolicyDocuments',
-      'proposeCandidateStageChange',
+      'proposeCandidateStageUpdate',
     ])
     expect(recruitmentToolDefinitions.find(
       (tool) => tool.function.name === 'searchPolicyDocuments',
     ).function.parameters.required).toEqual(['query'])
-    expect(recruitmentToolDefinitions.map((tool) => tool.function.name))
-      .not.toContain('approveCandidateStageChange')
+    const toolNames = recruitmentToolDefinitions.map((tool) => tool.function.name)
+    expect(toolNames).not.toContain('approveAction')
+    expect(toolNames).not.toContain('updateCandidateStage')
+    expect(recruitmentToolDefinitions.find(
+      (tool) => tool.function.name === 'searchCandidates',
+    ).function.parameters.properties.name).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 100,
+    })
+    expect(recruitmentToolDefinitions.find(
+      (tool) => tool.function.name === 'proposeCandidateStageUpdate',
+    ).function.parameters).toMatchObject({
+      required: ['candidateId', 'newStage'],
+      additionalProperties: false,
+      properties: {
+        candidateId: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' },
+        newStage: { type: 'string', enum: ['Applied', 'Screening', 'Interview', 'Offered', 'Hired', 'Rejected'] },
+      },
+    })
   })
 
   test('AI proposal tool creates only a pending action and requires an authenticated actor', async () => {
     const candidateId = new mongoose.Types.ObjectId()
     const actionId = new mongoose.Types.ObjectId()
     const query = {
-      select: jest.fn().mockResolvedValue({ _id: candidateId, stage: 'Applied' }),
+      select: jest.fn().mockResolvedValue({
+        _id: candidateId,
+        name: 'Taylor Reed',
+        stage: 'Applied',
+      }),
     }
     const findById = jest.spyOn(Candidate, 'findById').mockReturnValue(query)
     const candidateUpdate = jest.spyOn(Candidate, 'findOneAndUpdate')
@@ -262,11 +304,13 @@ describe('allowlisted recruitment tools', () => {
     })
 
     await expect(executeRecruitmentTool(
-      'proposeCandidateStageChange',
+      'proposeCandidateStageUpdate',
       { candidateId: String(candidateId), newStage: 'Interview' },
-      { user: { id: 'recruiter-1', role: 'recruiter' } },
+      { user: { id: '507f1f77bcf86cd799439099', role: 'recruiter' } },
     )).resolves.toMatchObject({
       actionId: String(actionId),
+      candidateId: String(candidateId),
+      candidateName: 'Taylor Reed',
       status: 'pending',
       oldStage: 'Applied',
       newStage: 'Interview',
@@ -274,11 +318,11 @@ describe('allowlisted recruitment tools', () => {
 
     const savedAction = save.mock.contexts[0]
     expect(findById).toHaveBeenCalledWith(String(candidateId))
-    expect(query.select).toHaveBeenCalledWith('_id stage')
-    expect(savedAction.proposedBy).toBe('recruiter-1')
+    expect(query.select).toHaveBeenCalledWith('_id name stage')
+    expect(String(savedAction.proposedBy)).toBe('507f1f77bcf86cd799439099')
+    expect(String(savedAction.auditEvents[0].actorId)).toBe('507f1f77bcf86cd799439099')
     expect(savedAction.auditEvents[0]).toMatchObject({
       event: 'proposed',
-      actorId: 'recruiter-1',
       actorRole: 'recruiter',
       metadata: { source: 'ai', oldValue: 'Applied', newValue: 'Interview' },
     })
@@ -287,16 +331,24 @@ describe('allowlisted recruitment tools', () => {
     findById.mockClear()
     save.mockClear()
     await expect(executeRecruitmentTool(
-      'proposeCandidateStageChange',
+      'proposeCandidateStageUpdate',
       { candidateId: String(candidateId), newStage: 'Interview' },
     )).rejects.toMatchObject({ statusCode: 401 })
+    expect(findById).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+
+    await expect(executeRecruitmentTool(
+      'proposeCandidateStageUpdate',
+      { candidateId: String(candidateId), newStage: 'Interview', proposedBy: 'forged-user' },
+      { user: { id: '507f1f77bcf86cd799439099', role: 'recruiter' } },
+    )).rejects.toMatchObject({ statusCode: 400 })
     expect(findById).not.toHaveBeenCalled()
     expect(save).not.toHaveBeenCalled()
   })
 })
 
 describe('Groq tool-calling service', () => {
-  test('dispatches registered tools and sends anonymized candidate results back to Groq', async () => {
+  test('sends only candidate fields needed for answers and proposal matching to Groq', async () => {
     const candidateId = new mongoose.Types.ObjectId()
     const chain = createFindChain([{
       _id: candidateId,
@@ -349,9 +401,10 @@ describe('Groq tool-calling service', () => {
 
     const toolMessage = create.mock.calls[1][0].messages.find((message) => message.role === 'tool')
     expect(toolMessage.content).toContain('"resultNumber":1')
-    expect(toolMessage.content).not.toContain('Taylor Reed')
+    expect(toolMessage.content).toContain('Taylor Reed')
+    expect(toolMessage.content).toContain(String(candidateId))
     expect(toolMessage.content).not.toContain('taylor@example.com')
-    expect(toolMessage.content).not.toContain(String(candidateId))
+    expect(toolMessage.content).not.toContain('555-0101')
     expect(create.mock.calls[0][0].tools).toBe(recruitmentToolDefinitions)
   })
 

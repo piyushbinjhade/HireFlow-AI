@@ -1,21 +1,30 @@
+import mongoose from 'mongoose'
 import Action from '../models/Action.js'
 import Candidate from '../models/Candidate.js'
 import HttpError from '../utils/HttpError.js'
 import { selectAllowedFields, validateObjectId } from '../utils/requestValidation.js'
 
 const candidateStages = Candidate.schema.path('stage').enumValues
-const actionType = 'candidate_stage_change'
+const actionType = 'updateCandidateStage'
+const supportedActionTypes = [actionType, 'candidate_stage_change']
 
 function normalizeActor(actor) {
-  if (!actor || typeof actor.id !== 'string' || !actor.id.trim()) {
+  if (
+    !actor
+    || typeof actor.id !== 'string'
+    || !mongoose.isObjectIdOrHexString(actor.id)
+  ) {
     throw new HttpError(401, 'An authenticated user is required to propose or review actions')
   }
 
+  const role = typeof actor.role === 'string' ? actor.role.trim().toLowerCase() : ''
+  if (!['recruiter', 'admin'].includes(role)) {
+    throw new HttpError(403, 'You are not authorized to propose or review actions')
+  }
+
   return {
-    id: actor.id.trim(),
-    role: typeof actor.role === 'string' && actor.role.trim()
-      ? actor.role.trim().toLowerCase()
-      : 'user',
+    id: actor.id,
+    role,
   }
 }
 
@@ -61,7 +70,7 @@ export async function createCandidateStageProposal(input, actorInput, source = '
     throw new HttpError(500, 'Unsupported action proposal source')
   }
   const { candidateId, newStage } = validateProposal(input)
-  const candidate = await Candidate.findById(candidateId).select('_id stage')
+  const candidate = await Candidate.findById(candidateId).select('_id name stage')
   if (!candidate) throw new HttpError(404, 'Candidate not found')
   if (candidate.stage === newStage) {
     throw new HttpError(400, 'Candidate is already in the requested stage')
@@ -85,7 +94,7 @@ export async function createCandidateStageProposal(input, actorInput, source = '
     ],
   })
   await action.save()
-  return action
+  return { action, candidateName: candidate.name }
 }
 
 export async function getPendingActions() {
@@ -104,7 +113,7 @@ export async function approveCandidateStageAction(actionIdValue, actorInput) {
   if (action.status !== 'pending') {
     throw new HttpError(409, 'Action proposal is no longer pending')
   }
-  if (action.actionType !== actionType) {
+  if (!supportedActionTypes.includes(action.actionType)) {
     await setFailedStatus(action._id, actor, 'Unsupported action type', ['pending'])
     throw new HttpError(409, 'Action proposal contains an unsupported action type')
   }
@@ -132,14 +141,14 @@ export async function approveCandidateStageAction(actionIdValue, actorInput) {
     throw new HttpError(409, 'Candidate stage changed after this proposal; it was marked failed')
   }
 
-  const approvedAt = new Date()
+  const reviewedAt = new Date()
   const approvedAction = await Action.findOneAndUpdate(
     { _id: action._id, status: 'pending' },
     {
       $set: {
         status: 'approved',
-        approvedBy: actor.id,
-        approvedAt,
+        reviewedBy: actor.id,
+        reviewedAt,
       },
       $push: {
         auditEvents: createAuditEvent('approved', actor, {
@@ -231,8 +240,8 @@ export async function rejectAction(actionIdValue, actorInput, reasonValue) {
     {
       $set: {
         status: 'rejected',
-        rejectedBy: actor.id,
-        rejectedAt: new Date(),
+        reviewedBy: actor.id,
+        reviewedAt: new Date(),
       },
       $push: {
         auditEvents: createAuditEvent('rejected', actor, {

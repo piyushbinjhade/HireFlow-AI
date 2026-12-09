@@ -18,10 +18,16 @@ export const recruitmentToolDefinitions = [
     type: 'function',
     function: {
       name: 'searchCandidates',
-      description: 'Find candidate profiles using optional skills, maximum notice period in days, hiring stage, and job ID filters. Skills match any supplied skill, case-insensitively. Results are limited to 20.',
+      description: 'Find candidate profiles using an optional partial name, skills, maximum notice period in days, hiring stage, or job ID. Name and skills matching are case-insensitive. Results are limited to 20.',
       parameters: {
         type: 'object',
         properties: {
+          name: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 100,
+            description: 'Optional partial candidate name to search for.',
+          },
           skills: {
             type: 'array',
             items: { type: 'string', minLength: 1, maxLength: 80 },
@@ -133,7 +139,7 @@ export const recruitmentToolDefinitions = [
   {
     type: 'function',
     function: {
-      name: 'proposeCandidateStageChange',
+      name: 'proposeCandidateStageUpdate',
       description: 'Create a pending proposal to change a candidate hiring stage. This never updates the candidate; a recruiter or admin must approve it. Use only a candidate ID supplied by the user or returned in the conversation, and never invent an ID.',
       parameters: {
         type: 'object',
@@ -194,7 +200,8 @@ function serializeId(value) {
 }
 
 function validateCandidateSearchArgs(args) {
-  assertArgumentsObject(args, ['skills', 'maxNoticePeriod', 'stage', 'jobId', 'limit'])
+  assertArgumentsObject(args, ['name', 'skills', 'maxNoticePeriod', 'stage', 'jobId', 'limit'])
+  const name = normalizeTextFilter(args.name, 'name')
 
   let skills
   if (args.skills !== undefined) {
@@ -241,6 +248,7 @@ function validateCandidateSearchArgs(args) {
   }
 
   return {
+    name,
     skills,
     maxNoticePeriod: args.maxNoticePeriod,
     stage: args.stage,
@@ -252,6 +260,7 @@ function validateCandidateSearchArgs(args) {
 export async function searchCandidates(args = {}) {
   const filters = validateCandidateSearchArgs(args)
   const query = {}
+  if (filters.name) query.name = new RegExp(escapeRegex(filters.name), 'i')
 
   if (filters.skills) {
     query.skills = {
@@ -264,15 +273,16 @@ export async function searchCandidates(args = {}) {
   if (filters.stage) query.stage = filters.stage
   if (filters.jobId) query.jobId = filters.jobId
 
+  const resultLimit = filters.name ? Math.max(filters.limit, 2) : filters.limit
   const candidates = await Candidate.find(query)
     .select('_id name skills experience noticePeriod stage jobId')
     .sort({ createdAt: -1 })
-    .limit(filters.limit)
+    .limit(resultLimit)
     .lean()
 
   return {
     count: candidates.length,
-    limit: filters.limit,
+    limit: resultLimit,
     results: candidates.map((candidate) => ({
       id: serializeId(candidate._id),
       name: candidate.name,
@@ -418,10 +428,12 @@ export async function searchPolicyDocuments(args = {}, context = {}) {
   return { count: results.length, results }
 }
 
-async function proposeCandidateStageChange(args = {}, context = {}) {
-  const action = await createCandidateStageProposal(args, context.user, 'ai')
+async function proposeCandidateStageUpdate(args = {}, context = {}) {
+  const { action, candidateName } = await createCandidateStageProposal(args, context.user, 'ai')
   return {
     actionId: String(action._id),
+    candidateId: String(action.candidateId),
+    candidateName,
     status: action.status,
     oldStage: action.oldValue,
     newStage: action.newValue,
@@ -434,7 +446,7 @@ const toolHandlers = new Map([
   ['getCandidateDetails', getCandidateDetails],
   ['getRecruitmentStats', getRecruitmentStats],
   ['searchPolicyDocuments', searchPolicyDocuments],
-  ['proposeCandidateStageChange', proposeCandidateStageChange],
+  ['proposeCandidateStageUpdate', proposeCandidateStageUpdate],
 ])
 
 export async function executeRecruitmentTool(name, args, context = {}) {

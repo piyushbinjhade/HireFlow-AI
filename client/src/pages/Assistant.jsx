@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Bot,
+  Check,
   CircleAlert,
   ChevronDown,
+  Clock3,
   Send,
   ShieldCheck,
   Sparkles,
+  X,
   UserRound,
 } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '../api/apiClient.js'
@@ -17,6 +20,7 @@ const suggestedQuestions = [
   'Which jobs are currently open?',
   'How many candidates are in the interview stage?',
 ]
+const candidateStages = ['Applied', 'Screening', 'Interview', 'Offered', 'Hired', 'Rejected']
 
 function isSource(source) {
   if (!source || typeof source !== 'object') return false
@@ -47,14 +51,80 @@ function sourceTitle(source) {
     : source.label
 }
 
+function actionId(action) {
+  return action?._id || action?.actionId
+}
+
+function isAction(action) {
+  const id = actionId(action)
+  const candidateId = typeof action?.candidateId === 'object'
+    ? action.candidateId?._id
+    : action?.candidateId
+  const candidateName = action?.candidateName
+    || (typeof action?.candidateId === 'object' ? action.candidateId?.name : '')
+
+  return typeof id === 'string'
+    && /^[a-f\d]{24}$/i.test(id)
+    && typeof candidateId === 'string'
+    && /^[a-f\d]{24}$/i.test(candidateId)
+    && typeof candidateName === 'string'
+    && candidateName.trim().length > 0
+    && candidateStages.includes(action.oldValue)
+    && candidateStages.includes(action.newValue)
+    && ['pending', 'approved', 'rejected', 'executed', 'failed'].includes(action.status)
+}
+
+function mergeActions(incoming, current) {
+  const actionsById = new Map(incoming.filter(isAction).map((action) => [actionId(action), action]))
+  for (const action of current) {
+    if (isAction(action) && !actionsById.has(actionId(action))) {
+      actionsById.set(actionId(action), action)
+    }
+  }
+  return [...actionsById.values()].sort(
+    (left, right) => new Date(right.createdAt || 0) - new Date(left.createdAt || 0),
+  )
+}
+
 function Assistant() {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [failedQuestion, setFailedQuestion] = useState('')
+  const [actions, setActions] = useState([])
+  const [actionsLoading, setActionsLoading] = useState(true)
+  const [actionError, setActionError] = useState('')
+  const [actionFeedback, setActionFeedback] = useState('')
+  const [processingActionId, setProcessingActionId] = useState('')
   const messageId = useRef(0)
   const endOfMessages = useRef(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadPendingActions() {
+      setActionsLoading(true)
+      setActionError('')
+      try {
+        const response = await apiClient.get('/actions/pending', {
+          signal: controller.signal,
+        })
+        if (!controller.signal.aborted) {
+          setActions((current) => mergeActions(response.data?.data || [], current))
+        }
+      } catch (requestError) {
+        if (!controller.signal.aborted) {
+          setActionError(getApiErrorMessage(requestError, 'Could not load pending proposals.'))
+        }
+      } finally {
+        if (!controller.signal.aborted) setActionsLoading(false)
+      }
+    }
+
+    loadPendingActions()
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     endOfMessages.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -86,6 +156,11 @@ function Assistant() {
       }
 
       const sources = Array.isArray(result.sources) ? result.sources.filter(isSource) : []
+      const proposals = Array.isArray(result.proposals) ? result.proposals.filter(isAction) : []
+      if (proposals.length > 0) {
+        setActions((current) => mergeActions(proposals, current))
+        setActionFeedback('A stage-change proposal is pending your review. No candidate stage has changed.')
+      }
       messageId.current += 1
       setMessages((currentMessages) => [
         ...currentMessages,
@@ -117,6 +192,97 @@ function Assistant() {
     }
   }
 
+  async function reviewAction(action, decision) {
+    const id = actionId(action)
+    if (!id || processingActionId) return
+
+    setProcessingActionId(id)
+    setActionError('')
+    setActionFeedback('')
+    try {
+      const response = await apiClient.post(`/actions/${id}/${decision}`)
+      const result = response.data?.data
+      let updatedAction = decision === 'approve' ? result?.action : result
+      let updatedCandidate = result?.candidate
+      let refreshedDashboard
+
+      if (decision === 'approve' && updatedCandidate?.id) {
+        const [candidateRefresh, dashboardRefresh] = await Promise.allSettled([
+          apiClient.get(`/candidates/${updatedCandidate.id}`),
+          apiClient.get('/dashboard/stats'),
+        ])
+        if (candidateRefresh.status === 'fulfilled') {
+          updatedCandidate = candidateRefresh.value.data?.data || updatedCandidate
+        }
+        if (dashboardRefresh.status === 'fulfilled') {
+          refreshedDashboard = dashboardRefresh.value.data?.data
+        }
+      }
+
+      const candidate = typeof action.candidateId === 'object' ? action.candidateId : {}
+      const finalStatus = decision === 'approve' ? 'executed' : 'rejected'
+      const reviewedAction = {
+        ...action,
+        ...(updatedAction || {}),
+        status: updatedAction?.status || finalStatus,
+        candidateId: {
+          ...candidate,
+          _id: candidate._id || (typeof action.candidateId === 'string' ? action.candidateId : ''),
+          name: candidate.name || action.candidateName,
+          stage: updatedCandidate?.stage || candidate.stage || action.oldValue,
+        },
+        candidateName: action.candidateName || candidate.name,
+      }
+      setActions((current) => current.map((item) =>
+        actionId(item) === id ? reviewedAction : item,
+      ))
+
+      if (decision === 'approve') {
+        const stage = updatedCandidate?.stage || action.newValue
+        const candidateCount = Number.isSafeInteger(refreshedDashboard?.totalCandidates)
+          ? ` Dashboard refreshed (${refreshedDashboard.totalCandidates} candidates).`
+          : ' Dashboard data will refresh when you open it.'
+        setActionFeedback(`${action.candidateName} moved to ${stage}.${candidateCount}`)
+      } else {
+        setActionFeedback(`Proposal for ${action.candidateName} was rejected. The candidate was not changed.`)
+      }
+
+      try {
+        const pendingResponse = await apiClient.get('/actions/pending')
+        setActions((current) => mergeActions(pendingResponse.data?.data || [], current))
+      } catch (refreshError) {
+        setActionError(getApiErrorMessage(
+          refreshError,
+          'The review was saved, but the proposal list could not be refreshed.',
+        ))
+      }
+    } catch (requestError) {
+      const message = getApiErrorMessage(requestError, 'Could not review this proposal.')
+      setActionError(message)
+      if (
+        decision === 'approve'
+        && requestError.response?.status === 409
+        && /candidate stage changed/i.test(message)
+      ) {
+        setActions((current) => current.map((item) => actionId(item) === id
+          ? { ...item, status: 'failed', failureReason: message }
+          : item))
+      }
+
+      try {
+        const pendingResponse = await apiClient.get('/actions/pending')
+        setActions((current) => mergeActions(pendingResponse.data?.data || [], current))
+      } catch (refreshError) {
+        setActionError((current) => current || getApiErrorMessage(
+          refreshError,
+          'Could not refresh the pending proposals.',
+        ))
+      }
+    } finally {
+      setProcessingActionId('')
+    }
+  }
+
   return (
     <main className="dashboard app-page assistant-page">
       <div className="page-heading">
@@ -127,7 +293,7 @@ function Assistant() {
         </div>
         <span className="assistant-mode-label">
           <ShieldCheck size={15} aria-hidden="true" />
-          Read-only workspace data
+          Human-approved actions only
         </span>
       </div>
 
@@ -239,6 +405,71 @@ function Assistant() {
                 )}
               </div>
             )}
+            {(actionsLoading || actions.length > 0 || actionError || actionFeedback) && (
+              <section className="assistant-proposals" aria-labelledby="assistant-proposals-title">
+                <div className="assistant-proposals-heading">
+                  <div>
+                    <h2 id="assistant-proposals-title">Candidate stage proposals</h2>
+                    <p>Changes take effect only after an authorized recruiter or admin approves.</p>
+                  </div>
+                  {actionsLoading && <Clock3 size={16} aria-label="Loading proposals" />}
+                </div>
+                {actionFeedback && <p className="assistant-action-feedback" role="status">{actionFeedback}</p>}
+                {actionError && <p className="assistant-action-error" role="alert">{actionError}</p>}
+                {actions.map((action) => {
+                  const id = actionId(action)
+                  const candidate = typeof action.candidateId === 'object' ? action.candidateId : {}
+                  const currentStage = candidate.stage || action.oldValue
+                  const stale = action.status === 'pending' && currentStage !== action.oldValue
+
+                  return (
+                    <article className="assistant-proposal-card" key={id}>
+                      <div className="assistant-proposal-topline">
+                        <strong>{action.candidateName || candidate.name}</strong>
+                        <span className={`assistant-proposal-status assistant-proposal-status-${action.status}`}>
+                          {action.status}
+                        </span>
+                      </div>
+                      <p>
+                        Current stage: <strong>{currentStage}</strong>
+                        <span aria-hidden="true"> → </span>
+                        Proposed stage: <strong>{action.newValue}</strong>
+                      </p>
+                      {stale && (
+                        <p className="assistant-proposal-stale" role="alert">
+                          The candidate stage changed after this proposal was created. Approval will be rejected as stale.
+                        </p>
+                      )}
+                      {action.status === 'failed' && action.failureReason && (
+                        <p className="assistant-proposal-stale">{action.failureReason}</p>
+                      )}
+                      {action.status === 'pending' && (
+                        <div className="assistant-proposal-actions">
+                          <button
+                            className="button button-primary"
+                            type="button"
+                            disabled={Boolean(processingActionId)}
+                            onClick={() => reviewAction(action, 'approve')}
+                          >
+                            <Check size={15} aria-hidden="true" />
+                            {processingActionId === id ? 'Processing…' : 'Approve'}
+                          </button>
+                          <button
+                            className="button button-secondary"
+                            type="button"
+                            disabled={Boolean(processingActionId)}
+                            onClick={() => reviewAction(action, 'reject')}
+                          >
+                            <X size={15} aria-hidden="true" />
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  )
+                })}
+              </section>
+            )}
             <div ref={endOfMessages} />
           </div>
 
@@ -296,7 +527,7 @@ function Assistant() {
           </div>
           <p className="assistant-privacy-note">
             <ShieldCheck size={15} aria-hidden="true" />
-            The assistant can search records but cannot change them.
+            The assistant can propose changes; a recruiter or admin must approve them.
           </p>
         </aside>
       </div>

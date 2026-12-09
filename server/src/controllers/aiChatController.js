@@ -17,6 +17,7 @@ export const chatWithRecruitmentAssistant = asyncHandler(async (req, res) => {
       answer: result.answer,
       sources: result.sources,
       toolCalls: result.toolCalls,
+      proposals: result.proposals,
     },
   })
 })
