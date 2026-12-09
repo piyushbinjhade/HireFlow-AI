@@ -162,7 +162,7 @@ function Assistant() {
     setSending(true)
 
     try {
-      const response = await apiClient.post('/ai/chat', { message })
+      const response = await apiClient.post('/ai/chat', { message }, { timeout: 180_000 })
       const result = response.data?.data
       if (typeof result?.answer !== 'string' || !result.answer.trim()) {
         setError('The assistant returned an incomplete response. Please try again.')

@@ -109,7 +109,13 @@ async function saveImportRows(rows) {
           result.status = 'invalid'
           result.errors.push('Email already exists in MongoDB')
         } else {
-          console.error(`Candidate CSV import failed for row ${result.rowNumber}:`, error)
+          console.error('Candidate CSV import save failed', {
+            rowNumber: result.rowNumber,
+            errorName: typeof error?.name === 'string' ? error.name : 'Error',
+            errorCode: typeof error?.code === 'string' || typeof error?.code === 'number'
+              ? error.code
+              : undefined,
+          })
           result.status = 'failed'
           result.errors.push('Could not save this candidate because of a server error')
         }

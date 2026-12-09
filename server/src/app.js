@@ -24,7 +24,8 @@ app.use(
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   }),
 )
-app.use(morgan('dev'))
+morgan.token('path', (req) => req.path)
+app.use(morgan(':method :path :status :response-time ms - :res[content-length]'))
 app.use('/api/candidates/import/confirm', express.json({ limit: '6mb' }))
 app.use(express.json({ limit: '10kb' }))
 

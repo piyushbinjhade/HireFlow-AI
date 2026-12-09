@@ -62,7 +62,13 @@ export default function errorHandler(error, req, res, next) {
 
   const statusCode = error.statusCode || 500
   if (statusCode >= 500) {
-    console.error(error)
+    console.error('Unhandled API error', {
+      name: typeof error.name === 'string' ? error.name : 'Error',
+      statusCode,
+      code: typeof error.code === 'string' || typeof error.code === 'number'
+        ? error.code
+        : undefined,
+    })
   }
 
   return res.status(statusCode).json({
