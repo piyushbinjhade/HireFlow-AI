@@ -160,7 +160,9 @@ Candidate records have no per-user owner field, so recruiters and admins share w
 
 ### Candidate CSV import
 
-Preview accepts `multipart/form-data` with a single `.csv` file in the `file` field. The upload is held in memory only, limited to 2 MB and 5,000 candidate rows. The CSV must include `name` and `email`; supported columns are `name`, `email`, `phone`, `skills`, `experience`, `currentCompany`, `noticePeriod`, and `jobId`. Skills may be separated by commas or semicolons.
+Preview accepts `multipart/form-data` with a single `.csv` file in the `file` field. The upload is held in memory only, limited to 2 MB and 5,000 candidate rows. The CSV must include `name` and `email`; supported columns are `name`, `email`, `phone`, `skills`, `experience`, `currentCompany`, `noticePeriod`, and `jobId`. Skills may be separated by commas or semicolons. The downloadable sample CSV includes intentionally messy candidate values and blank job IDs to demonstrate cleaning without assigning candidates to a job.
+
+`jobId` is optional: omit the column or leave its value blank to import an unassigned candidate. If supplied, it must be a well-formed ID for a job that currently exists; malformed and nonexistent IDs remain invalid and are shown in the preview's Job ID column. The server checks job references again during confirmation, and MongoDB generates each candidate's own `_id`.
 
 The preview response returns `data.totalRows`, `data.validRows`, `data.invalidRows`, and `data.rows`. Each row includes its CSV `rowNumber`, normalized `normalizedData`, and `errors` and `warnings` arrays. For example:
 

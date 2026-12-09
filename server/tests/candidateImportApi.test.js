@@ -55,6 +55,9 @@ describe('Candidate CSV import API', () => {
     })
     expect(response.body.data.rows[0]).toMatchObject({
       rowNumber: 2,
+      normalizedData: {
+        jobId: 'not-an-object-id',
+      },
       errors: expect.arrayContaining([
         'name is required',
         'email must be a valid email address',
@@ -63,6 +66,7 @@ describe('Candidate CSV import API', () => {
         'jobId must be a valid MongoDB ObjectId',
       ]),
     })
+    expect(Job.distinct).not.toHaveBeenCalled()
   })
 
   test('marks every row with an email duplicated in the CSV', async () => {
@@ -143,8 +147,166 @@ describe('Candidate CSV import API', () => {
       )
 
     expect(response.status).toBe(200)
+    expect(response.body.data.rows[0].normalizedData.jobId).toBe(missingJobId)
     expect(response.body.data.rows[0].errors).toContain('Referenced job was not found')
     expect(Job.distinct).toHaveBeenCalledWith('_id', { _id: { $in: [missingJobId] } })
+  })
+
+  test('imports a candidate with a blank jobId and generates its own MongoDB ID', async () => {
+    const preview = await apiRequest('post', '/api/candidates/import/preview')
+      .attach(
+        'file',
+        Buffer.from('name,email,jobId\nAda Lovelace,ada@example.com,   '),
+        { filename: 'candidates.csv', contentType: 'text/csv' },
+      )
+
+    expect(preview.status).toBe(200)
+    expect(preview.body.data).toMatchObject({
+      validRows: 1,
+      invalidRows: 0,
+      rows: [{ normalizedData: { name: 'Ada Lovelace', email: 'ada@example.com' } }],
+    })
+    expect(preview.body.data.rows[0].normalizedData).not.toHaveProperty('jobId')
+    expect(Job.distinct).not.toHaveBeenCalled()
+
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
+      .send({
+        records: preview.body.data.rows.map(({ rowNumber, normalizedData }) => ({
+          rowNumber,
+          normalizedData,
+        })),
+      })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data).toMatchObject({
+      importedRows: 1,
+      invalidRows: 0,
+      rows: [{ status: 'imported' }],
+    })
+    const savedCandidate = await Candidate.prototype.save.mock.results[0].value
+    expect(String(savedCandidate._id)).toMatch(/^[a-f\d]{24}$/i)
+    expect(savedCandidate.jobId).toBeUndefined()
+  })
+
+  test('previews the messy sample rows without requiring a job assignment', async () => {
+    const sampleCsv = [
+      'name,email,phone,skills,experience,currentCompany,noticePeriod,jobId',
+      '"  Maya   Chen  ",maya.chen@example.com,"+1 (555) 010-2040"," React, Node.js ; MongoDB ",2," Northstar   Labs ",14,',
+      '  Jordan Rivera  ,jordan.rivera@example.com,555-010-2041," TypeScript ; React ",,Brightside   Studio,,',
+    ].join('\n')
+    const response = await apiRequest('post', '/api/candidates/import/preview')
+      .attach('file', Buffer.from(sampleCsv), {
+        filename: 'hireflow-candidates-sample.csv',
+        contentType: 'text/csv',
+      })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data).toMatchObject({
+      validRows: 2,
+      invalidRows: 0,
+      rows: [
+        {
+          normalizedData: {
+            name: 'Maya Chen',
+            email: 'maya.chen@example.com',
+            skills: ['React', 'Node.js', 'MongoDB'],
+            currentCompany: 'Northstar Labs',
+          },
+          errors: [],
+        },
+        {
+          normalizedData: {
+            name: 'Jordan Rivera',
+            email: 'jordan.rivera@example.com',
+            experience: 0,
+            currentCompany: 'Brightside Studio',
+          },
+          errors: [],
+          warnings: ['experience is blank; 0 will be used'],
+        },
+      ],
+    })
+    expect(response.body.data.rows.every((row) => !row.normalizedData.jobId)).toBe(true)
+    expect(Job.distinct).not.toHaveBeenCalled()
+  })
+
+  test('accepts a CSV that omits the optional jobId column', async () => {
+    const response = await apiRequest('post', '/api/candidates/import/preview')
+      .attach(
+        'file',
+        Buffer.from('name,email\nAda Lovelace,ada@example.com'),
+        { filename: 'candidates.csv', contentType: 'text/csv' },
+      )
+
+    expect(response.status).toBe(200)
+    expect(response.body.data).toMatchObject({
+      validRows: 1,
+      invalidRows: 0,
+    })
+    expect(response.body.data.rows[0].normalizedData).not.toHaveProperty('jobId')
+    expect(Job.distinct).not.toHaveBeenCalled()
+  })
+
+  test('accepts a supplied jobId when the job exists', async () => {
+    const existingJobId = '507f1f77bcf86cd799439012'
+    Job.distinct.mockResolvedValue([existingJobId])
+    const preview = await apiRequest('post', '/api/candidates/import/preview')
+      .attach(
+        'file',
+        Buffer.from(`name,email,jobId\nAda Lovelace,ada@example.com,${existingJobId}`),
+        { filename: 'candidates.csv', contentType: 'text/csv' },
+      )
+
+    expect(preview.status).toBe(200)
+    expect(preview.body.data).toMatchObject({
+      validRows: 1,
+      invalidRows: 0,
+      rows: [{ normalizedData: { jobId: existingJobId }, errors: [] }],
+    })
+    expect(Job.distinct).toHaveBeenCalledWith('_id', { _id: { $in: [existingJobId] } })
+
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
+      .send({
+        records: preview.body.data.rows.map(({ rowNumber, normalizedData }) => ({
+          rowNumber,
+          normalizedData,
+        })),
+      })
+    expect(response.status).toBe(200)
+    expect(response.body.data.importedRows).toBe(1)
+    expect(Job.distinct).toHaveBeenCalledTimes(2)
+    const savedCandidate = await Candidate.prototype.save.mock.results[0].value
+    expect(String(savedCandidate.jobId)).toBe(existingJobId)
+  })
+
+  test('rechecks supplied job references during confirmation', async () => {
+    const jobId = '507f1f77bcf86cd799439012'
+    Job.distinct
+      .mockResolvedValueOnce([jobId])
+      .mockResolvedValueOnce([])
+    const preview = await apiRequest('post', '/api/candidates/import/preview')
+      .attach(
+        'file',
+        Buffer.from(`name,email,jobId\nAda Lovelace,ada@example.com,${jobId}`),
+        { filename: 'candidates.csv', contentType: 'text/csv' },
+      )
+    expect(preview.body.data.validRows).toBe(1)
+
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
+      .send({
+        records: preview.body.data.rows.map(({ rowNumber, normalizedData }) => ({
+          rowNumber,
+          normalizedData,
+        })),
+      })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data).toMatchObject({
+      importedRows: 0,
+      invalidRows: 1,
+      rows: [{ status: 'invalid', errors: ['Referenced job was not found'] }],
+    })
+    expect(Candidate.prototype.save).not.toHaveBeenCalled()
   })
 
   test('does not trust client validation or allow unsupported candidate fields', async () => {

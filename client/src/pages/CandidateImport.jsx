@@ -14,7 +14,8 @@ import AsyncState from '../components/AsyncState.jsx'
 const maxFileSize = 2 * 1024 * 1024
 const templateCsv = [
   'name,email,phone,skills,experience,currentCompany,noticePeriod,jobId',
-  '',
+  '"  Maya   Chen  ",maya.chen@example.com,"+1 (555) 010-2040"," React, Node.js ; MongoDB ",2," Northstar   Labs ",14,',
+  '  Jordan Rivera  ,jordan.rivera@example.com,555-010-2041," TypeScript ; React ",,Brightside   Studio,,',
 ].join('\r\n')
 
 function downloadTemplate() {
@@ -22,7 +23,7 @@ function downloadTemplate() {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = 'hireflow-candidates-template.csv'
+  link.download = 'hireflow-candidates-sample.csv'
   document.body.append(link)
   link.click()
   link.remove()
@@ -137,7 +138,7 @@ function CandidateImport() {
         </div>
         <button className="button button-secondary" type="button" onClick={downloadTemplate}>
           <Download size={16} aria-hidden="true" />
-          Download CSV template
+          Download sample CSV
         </button>
       </div>
 
@@ -226,6 +227,7 @@ function CandidateImport() {
           <ul>
             <li><strong>Required:</strong> name and email</li>
             <li><strong>Optional:</strong> phone, skills, experience, currentCompany, noticePeriod, jobId</li>
+            <li>jobId is optional; candidates can be imported without assigning them to a job. If supplied, it must belong to an existing job.</li>
             <li>Separate multiple skills with commas or semicolons.</li>
             <li>Review validation errors and warnings before importing.</li>
           </ul>
@@ -324,6 +326,7 @@ function CandidateImport() {
                     <th>Skills</th>
                     <th>Experience</th>
                     <th>Notice</th>
+                    <th>Job ID</th>
                     <th>Validation status</th>
                   </tr>
                 </thead>
@@ -352,6 +355,7 @@ function CandidateImport() {
                             ? '—'
                             : `${row.normalizedData.noticePeriod} days`}
                         </td>
+                        <td>{displayValue(row.normalizedData.jobId)}</td>
                         <td>
                           <div className={`import-status import-status-${status}`}>
                             {status === 'valid' || status === 'imported'
