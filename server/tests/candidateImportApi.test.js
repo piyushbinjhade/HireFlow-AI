@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 import Candidate from '../src/models/Candidate.js'
 import Job from '../src/models/Job.js'
+import User from '../src/models/User.js'
 import request from 'supertest'
 import app from '../src/app.js'
+import { mockAuthenticatedUser, testJwtSecret, withAuth } from './authTestUtils.js'
+
+function apiRequest(method, path) {
+  return withAuth(request(app)[method](path))
+}
 
 beforeEach(() => {
   jest.restoreAllMocks()
+  process.env.JWT_SECRET = testJwtSecret
+  mockAuthenticatedUser(User)
   jest.spyOn(Candidate, 'distinct').mockResolvedValue([])
   jest.spyOn(Job, 'distinct').mockResolvedValue([])
   jest.spyOn(Candidate.prototype, 'save').mockImplementation(async function save() {
@@ -15,8 +23,7 @@ beforeEach(() => {
 
 describe('Candidate CSV import API', () => {
   test('rejects malformed CSV safely', async () => {
-    const response = await request(app)
-      .post('/api/candidates/import/preview')
+    const response = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from('name,email\n"Ada,ada@example.com'), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
@@ -34,8 +41,7 @@ describe('Candidate CSV import API', () => {
       'name,email,experience,noticePeriod,jobId',
       ',not-an-email,-3,1.5,not-an-object-id',
     ].join('\n')
-    const response = await request(app)
-      .post('/api/candidates/import/preview')
+    const response = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from(csv), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
@@ -65,8 +71,7 @@ describe('Candidate CSV import API', () => {
       'Ada Lovelace,ADA@example.com',
       'Ada Byron,ada@example.com',
     ].join('\n')
-    const response = await request(app)
-      .post('/api/candidates/import/preview')
+    const response = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from(csv), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
@@ -86,8 +91,7 @@ describe('Candidate CSV import API', () => {
 
   test('marks emails already stored in MongoDB as invalid in the preview', async () => {
     Candidate.distinct.mockResolvedValue(['ada@example.com'])
-    const response = await request(app)
-      .post('/api/candidates/import/preview')
+    const response = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from('name,email\nAda Lovelace,ada@example.com'), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
@@ -105,14 +109,12 @@ describe('Candidate CSV import API', () => {
     Candidate.distinct
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce(['ada@example.com'])
-    const preview = await request(app)
-      .post('/api/candidates/import/preview')
+    const preview = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from('name,email\nAda Lovelace,ada@example.com'), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
       })
-    const response = await request(app)
-      .post('/api/candidates/import/confirm')
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
       .send({
         records: preview.body.data.rows.map(({ rowNumber, normalizedData }) => ({
           rowNumber,
@@ -133,8 +135,7 @@ describe('Candidate CSV import API', () => {
 
   test('marks a syntactically valid but missing job reference as invalid', async () => {
     const missingJobId = '507f1f77bcf86cd799439011'
-    const response = await request(app)
-      .post('/api/candidates/import/preview')
+    const response = await apiRequest('post', '/api/candidates/import/preview')
       .attach(
         'file',
         Buffer.from(`name,email,jobId\nAda Lovelace,ada@example.com,${missingJobId}`),
@@ -147,8 +148,7 @@ describe('Candidate CSV import API', () => {
   })
 
   test('does not trust client validation or allow unsupported candidate fields', async () => {
-    const response = await request(app)
-      .post('/api/candidates/import/confirm')
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
       .send({
         records: [{
           rowNumber: 2,
@@ -183,8 +183,7 @@ describe('Candidate CSV import API', () => {
       'name,email,phone,skills,experience,currentCompany,noticePeriod',
       '"  Ada   Lovelace  "," ADA@Example.com ","+1 555 123 0000","React, Node.js; MongoDB",2.5," Analytical   Engines ",14',
     ].join('\n')
-    const preview = await request(app)
-      .post('/api/candidates/import/preview')
+    const preview = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from(csv), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
@@ -209,8 +208,7 @@ describe('Candidate CSV import API', () => {
       }],
     })
 
-    const response = await request(app)
-      .post('/api/candidates/import/confirm')
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
       .send({
         records: preview.body.data.rows.map(({ rowNumber, normalizedData }) => ({
           rowNumber,
@@ -230,14 +228,12 @@ describe('Candidate CSV import API', () => {
   })
 
   test('rejects oversized uploads and non-CSV file types', async () => {
-    const oversizedResponse = await request(app)
-      .post('/api/candidates/import/preview')
+    const oversizedResponse = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.alloc(2 * 1024 * 1024 + 1), {
         filename: 'candidates.csv',
         contentType: 'text/csv',
       })
-    const wrongTypeResponse = await request(app)
-      .post('/api/candidates/import/preview')
+    const wrongTypeResponse = await apiRequest('post', '/api/candidates/import/preview')
       .attach('file', Buffer.from('name,email\nAda,ada@example.com'), {
         filename: 'candidates.txt',
         contentType: 'text/plain',
@@ -249,8 +245,7 @@ describe('Candidate CSV import API', () => {
   })
 
   test('accepts a bounded confirmation payload larger than the normal JSON limit', async () => {
-    const response = await request(app)
-      .post('/api/candidates/import/confirm')
+    const response = await apiRequest('post', '/api/candidates/import/confirm')
       .send({
         records: [{
           rowNumber: 2,

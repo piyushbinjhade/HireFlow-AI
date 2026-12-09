@@ -1,6 +1,9 @@
 import mongoose from 'mongoose'
 import { afterEach, describe, expect, jest, test } from '@jest/globals'
 import Candidate from '../src/models/Candidate.js'
+import Action from '../src/models/Action.js'
+import Document from '../src/models/Document.js'
+import DocumentChunk from '../src/models/DocumentChunk.js'
 import Job from '../src/models/Job.js'
 import HttpError from '../src/utils/HttpError.js'
 import {
@@ -10,6 +13,7 @@ import {
   recruitmentToolDefinitions,
   searchCandidates,
   searchJobs,
+  searchPolicyDocuments,
 } from '../src/services/recruitmentTools.js'
 import { answerRecruitmentQuestion } from '../src/services/groqAssistantService.js'
 
@@ -26,7 +30,7 @@ function createFindChain(result) {
   }
 }
 
-describe('read-only recruitment tools', () => {
+describe('allowlisted recruitment tools', () => {
   test('searchCandidates applies validated filters, bounded limit, and a narrow projection', async () => {
     const candidateId = new mongoose.Types.ObjectId()
     const chain = createFindChain([{
@@ -151,7 +155,53 @@ describe('read-only recruitment tools', () => {
     })
   })
 
-  test('dispatch accepts only registered read-only tool names', async () => {
+  test('searchPolicyDocuments validates its required question and returns ranked source passages', async () => {
+    const documentId = new mongoose.Types.ObjectId()
+    const chunkId = new mongoose.Types.ObjectId()
+    const chunkChain = createFindChain([{
+      _id: chunkId,
+      documentId,
+      pageNumber: 4,
+      chunkIndex: 2,
+      text: 'Employees may request parental leave.',
+    }])
+    const documentChain = createFindChain([{
+      _id: documentId,
+      filename: 'stored-document.pdf',
+      originalName: 'Employee Handbook.pdf',
+    }])
+    const chunkFind = jest.spyOn(DocumentChunk, 'find').mockReturnValue(chunkChain)
+    const documentFind = jest.spyOn(Document, 'find').mockReturnValue(documentChain)
+
+    await expect(searchPolicyDocuments({
+      question: '  parental   leave ',
+    })).resolves.toEqual({
+      count: 1,
+      results: [{
+        documentId: String(documentId),
+        filename: 'Employee Handbook.pdf',
+        pageNumber: 4,
+        chunkId: String(chunkId),
+        text: 'Employees may request parental leave.',
+        score: 1,
+      }],
+    })
+
+    expect(chunkFind).toHaveBeenCalledWith({
+      $text: { $search: 'parental leave' },
+    })
+    expect(chunkChain.limit).toHaveBeenCalledWith(500)
+    expect(documentFind).toHaveBeenCalledWith({
+      _id: { $in: [documentId] },
+      processingStatus: 'completed',
+    })
+
+    await expect(searchPolicyDocuments({})).rejects.toMatchObject({ statusCode: 400 })
+    await expect(searchPolicyDocuments({ question: 'policy', rawQuery: '{}' }))
+      .rejects.toMatchObject({ statusCode: 400 })
+  })
+
+  test('dispatch accepts only registered tool names and exposes proposal without approval tools', async () => {
     await expect(executeRecruitmentTool('__proto__', {}))
       .rejects.toBeInstanceOf(HttpError)
     expect(recruitmentToolDefinitions.map((tool) => tool.function.name)).toEqual([
@@ -159,7 +209,60 @@ describe('read-only recruitment tools', () => {
       'searchJobs',
       'getCandidateDetails',
       'getRecruitmentStats',
+      'searchPolicyDocuments',
+      'proposeCandidateStageChange',
     ])
+    expect(recruitmentToolDefinitions.find(
+      (tool) => tool.function.name === 'searchPolicyDocuments',
+    ).function.parameters.required).toEqual(['question'])
+    expect(recruitmentToolDefinitions.map((tool) => tool.function.name))
+      .not.toContain('approveCandidateStageChange')
+  })
+
+  test('AI proposal tool creates only a pending action and requires an authenticated actor', async () => {
+    const candidateId = new mongoose.Types.ObjectId()
+    const actionId = new mongoose.Types.ObjectId()
+    const query = {
+      select: jest.fn().mockResolvedValue({ _id: candidateId, stage: 'Applied' }),
+    }
+    const findById = jest.spyOn(Candidate, 'findById').mockReturnValue(query)
+    const candidateUpdate = jest.spyOn(Candidate, 'findOneAndUpdate')
+    const save = jest.spyOn(Action.prototype, 'save').mockImplementation(async function () {
+      this._id = actionId
+      return this
+    })
+
+    await expect(executeRecruitmentTool(
+      'proposeCandidateStageChange',
+      { candidateId: String(candidateId), newStage: 'Interview' },
+      { user: { id: 'recruiter-1', role: 'recruiter' } },
+    )).resolves.toMatchObject({
+      actionId: String(actionId),
+      status: 'pending',
+      oldStage: 'Applied',
+      newStage: 'Interview',
+    })
+
+    const savedAction = save.mock.contexts[0]
+    expect(findById).toHaveBeenCalledWith(String(candidateId))
+    expect(query.select).toHaveBeenCalledWith('_id stage')
+    expect(savedAction.proposedBy).toBe('recruiter-1')
+    expect(savedAction.auditEvents[0]).toMatchObject({
+      event: 'proposed',
+      actorId: 'recruiter-1',
+      actorRole: 'recruiter',
+      metadata: { source: 'ai', oldValue: 'Applied', newValue: 'Interview' },
+    })
+    expect(candidateUpdate).not.toHaveBeenCalled()
+
+    findById.mockClear()
+    save.mockClear()
+    await expect(executeRecruitmentTool(
+      'proposeCandidateStageChange',
+      { candidateId: String(candidateId), newStage: 'Interview' },
+    )).rejects.toMatchObject({ statusCode: 401 })
+    expect(findById).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
   })
 })
 
@@ -221,6 +324,103 @@ describe('Groq tool-calling service', () => {
     expect(toolMessage.content).not.toContain('taylor@example.com')
     expect(toolMessage.content).not.toContain(String(candidateId))
     expect(create.mock.calls[0][0].tools).toBe(recruitmentToolDefinitions)
+  })
+
+  test('answers mixed database and policy questions with verified document citations', async () => {
+    const documentId = new mongoose.Types.ObjectId()
+    const chunkId = new mongoose.Types.ObjectId()
+    const chunkChain = createFindChain([{
+      _id: chunkId,
+      documentId,
+      pageNumber: 4,
+      chunkIndex: 2,
+      text: 'Employees may request parental leave after one year.',
+    }])
+    const documentChain = createFindChain([{
+      _id: documentId,
+      filename: 'stored-document.pdf',
+      originalName: 'Employee Handbook.pdf',
+    }])
+    jest.spyOn(DocumentChunk, 'find').mockReturnValue(chunkChain)
+    jest.spyOn(Document, 'find').mockReturnValue(documentChain)
+    jest.spyOn(Candidate, 'find').mockReturnValue(createFindChain([{
+      _id: new mongoose.Types.ObjectId(),
+      name: 'Taylor Reed',
+      skills: ['React'],
+      experience: 4,
+      noticePeriod: 14,
+      stage: 'Interview',
+      jobId: null,
+    }]))
+
+    const create = jest.fn()
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            role: 'assistant',
+            tool_calls: [
+              {
+                id: 'candidate-call',
+                type: 'function',
+                function: {
+                  name: 'searchCandidates',
+                  arguments: '{"skills":["React"]}',
+                },
+              },
+              {
+                id: 'policy-call',
+                type: 'function',
+                function: {
+                  name: 'searchPolicyDocuments',
+                  arguments: '{"question":"parental leave"}',
+                },
+              },
+            ],
+          },
+        }],
+      })
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: 'The candidate is in interviews. The handbook says parental leave may be requested after one year [Invented.pdf, page 99, chunk 000000000000000000000000].',
+          },
+        }],
+      })
+    const client = { chat: { completions: { create } } }
+
+    const result = await answerRecruitmentQuestion(
+      'Find a React candidate and tell me the parental leave policy.',
+      { client },
+    )
+
+    expect(result.answer).toContain(
+      `[Employee Handbook.pdf, page 4, chunk ${String(chunkId)}]`,
+    )
+    expect(result.answer).toContain('[unverified document citation removed]')
+    expect(result.answer).not.toContain('Invented.pdf')
+    expect(result.sources).toContainEqual({
+      type: 'document',
+      id: String(documentId),
+      documentId: String(documentId),
+      filename: 'Employee Handbook.pdf',
+      pageNumber: 4,
+      chunkId: String(chunkId),
+      label: `[Employee Handbook.pdf, page 4, chunk ${String(chunkId)}]`,
+    })
+    expect(result.toolCalls).toEqual([
+      { name: 'searchCandidates', success: true, recordsReturned: 1 },
+      { name: 'searchPolicyDocuments', success: true, recordsReturned: 1 },
+    ])
+
+    const toolMessages = create.mock.calls[1][0].messages
+      .filter((message) => message.role === 'tool')
+    const policyToolResult = toolMessages.find((message) => message.tool_call_id === 'policy-call')
+    expect(policyToolResult.content).toContain(String(documentId))
+    expect(policyToolResult.content).toContain('Employee Handbook.pdf')
+    expect(policyToolResult.content).toContain('"pageNumber":4')
+    expect(policyToolResult.content).toContain(String(chunkId))
+    expect(create.mock.calls[0][0].parallel_tool_calls).toBe(false)
   })
 
   test('rejects empty or oversized questions before calling Groq', async () => {

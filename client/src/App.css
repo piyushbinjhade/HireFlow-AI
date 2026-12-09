@@ -284,6 +284,24 @@
   gap: 16px;
 }
 
+.topbar-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 9px;
+  border: 1px solid #e8e8f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #626278;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.topbar-logout:hover {
+  background: #f4f3fa;
+}
+
 .icon-button {
   position: relative;
   width: 36px;
@@ -800,6 +818,10 @@
     display: none;
   }
 
+  .topbar-logout span {
+    display: none;
+  }
+
   .dashboard {
     padding: 27px 16px 20px;
   }
@@ -852,6 +874,24 @@
   .dashboard-footer {
     flex-direction: column;
     gap: 5px;
+  }
+}
+
+@media (max-width: 380px) {
+  .mobile-navigation {
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .mobile-navigation::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-navigation a {
+    flex: 0 0 auto;
+    min-width: 54px;
+    padding: 0 6px;
   }
 }
 

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 import request from 'supertest'
+import { mockAuthenticatedUser, testJwtSecret, withAuth } from './authTestUtils.js'
 
 const JOB_ID = '507f1f77bcf86cd799439011'
 const CANDIDATE_ID = '507f191e810c19729de860ea'
@@ -70,8 +71,16 @@ function makeCandidateQuery(results = []) {
   return query
 }
 
+const { default: User } = await import('../src/models/User.js')
+
+function apiRequest(method, path) {
+  return withAuth(request(app)[method](path))
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
+  process.env.JWT_SECRET = testJwtSecret
+  mockAuthenticatedUser(User)
   MockJob.exists.mockResolvedValue({ _id: JOB_ID })
   MockJob.find.mockReturnValue({ sort: jest.fn().mockResolvedValue([]) })
   MockJob.findById.mockResolvedValue(null)
@@ -88,8 +97,7 @@ beforeEach(() => {
 
 describe('Jobs API', () => {
   test('creates a job and returns the created record', async () => {
-    const response = await request(app)
-      .post('/api/jobs')
+    const response = await apiRequest('post', '/api/jobs')
       .send({ title: 'Backend Engineer', employmentType: 'Full-time' })
 
     expect(response.status).toBe(201)
@@ -101,7 +109,7 @@ describe('Jobs API', () => {
   })
 
   test('filters jobs by search and status', async () => {
-    const response = await request(app).get('/api/jobs?search=engineer&status=Open')
+    const response = await apiRequest('get', '/api/jobs?search=engineer&status=Open')
 
     expect(response.status).toBe(200)
     expect(MockJob.find).toHaveBeenCalledWith({
@@ -116,8 +124,8 @@ describe('Jobs API', () => {
   })
 
   test('rejects invalid status filters and malformed IDs', async () => {
-    const invalidFilter = await request(app).get('/api/jobs?status=Paused')
-    const invalidId = await request(app).get('/api/jobs/not-an-object-id')
+    const invalidFilter = await apiRequest('get', '/api/jobs?status=Paused')
+    const invalidId = await apiRequest('get', '/api/jobs/not-an-object-id')
 
     expect(invalidFilter.status).toBe(400)
     expect(invalidFilter.body.success).toBe(false)
@@ -132,7 +140,7 @@ describe('Jobs API', () => {
     })
     MockCandidate.exists.mockResolvedValue({ _id: CANDIDATE_ID })
 
-    const response = await request(app).delete(`/api/jobs/${JOB_ID}`)
+    const response = await apiRequest('delete', `/api/jobs/${JOB_ID}`)
 
     expect(response.status).toBe(409)
     expect(response.body.success).toBe(false)
@@ -145,7 +153,7 @@ describe('Jobs API', () => {
     })
 
     try {
-      const response = await request(app).get('/api/jobs')
+      const response = await apiRequest('get', '/api/jobs')
 
       expect(response.status).toBe(500)
       expect(response.body).toEqual({
@@ -161,8 +169,7 @@ describe('Jobs API', () => {
 
 describe('Candidates API', () => {
   test('creates a candidate only when its referenced job exists', async () => {
-    const response = await request(app)
-      .post('/api/candidates')
+    const response = await apiRequest('post', '/api/candidates')
       .send({
         name: 'Taylor Reed',
         email: 'taylor@example.com',
@@ -180,8 +187,7 @@ describe('Candidates API', () => {
   test('returns not found when a candidate references a missing job', async () => {
     MockJob.exists.mockResolvedValue(null)
 
-    const response = await request(app)
-      .post('/api/candidates')
+    const response = await apiRequest('post', '/api/candidates')
       .send({ name: 'Taylor Reed', email: 'taylor@example.com', jobId: JOB_ID })
 
     expect(response.status).toBe(404)
@@ -194,7 +200,7 @@ describe('Candidates API', () => {
     )
     MockCandidate.countDocuments.mockResolvedValue(7)
 
-    const response = await request(app).get(
+    const response = await apiRequest('get',
       `/api/candidates?search=Ada&stage=Interview&jobId=${JOB_ID}&page=2&limit=5`,
     )
 
@@ -219,10 +225,9 @@ describe('Candidates API', () => {
   })
 
   test('rejects arbitrary stage changes and invalid pagination', async () => {
-    const invalidStage = await request(app)
-      .patch(`/api/candidates/${CANDIDATE_ID}/stage`)
+    const invalidStage = await apiRequest('patch', `/api/candidates/${CANDIDATE_ID}/stage`)
       .send({ stage: 'Promoted' })
-    const invalidPage = await request(app).get('/api/candidates?page=0')
+    const invalidPage = await apiRequest('get', '/api/candidates?page=0')
 
     expect(invalidStage.status).toBe(400)
     expect(MockCandidate.findByIdAndUpdate).not.toHaveBeenCalled()
@@ -235,8 +240,7 @@ describe('Candidates API', () => {
       stage: 'Interview',
     })
 
-    const response = await request(app)
-      .patch(`/api/candidates/${CANDIDATE_ID}/stage`)
+    const response = await apiRequest('patch', `/api/candidates/${CANDIDATE_ID}/stage`)
       .send({ stage: 'Interview' })
 
     expect(response.status).toBe(200)
@@ -258,7 +262,7 @@ describe('Dashboard API', () => {
       { _id: 'Hired', count: 2 },
     ])
 
-    const response = await request(app).get('/api/dashboard/stats')
+    const response = await apiRequest('get', '/api/dashboard/stats')
 
     expect(response.status).toBe(200)
     expect(response.body).toMatchObject({

@@ -6,6 +6,9 @@ import candidatesRoutes from './routes/candidatesRoutes.js'
 import dashboardRoutes from './routes/dashboardRoutes.js'
 import jobsRoutes from './routes/jobsRoutes.js'
 import aiRoutes from './routes/aiRoutes.js'
+import documentsRoutes from './routes/documentsRoutes.js'
+import actionsRoutes from './routes/actionsRoutes.js'
+import authRoutes from './routes/authRoutes.js'
 import errorHandler from './middleware/errorHandler.js'
 import HttpError from './utils/HttpError.js'
 
@@ -17,6 +20,8 @@ app.use(
     origin: (origin, callback) => {
       callback(null, Boolean(origin && origin === process.env.CLIENT_URL))
     },
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   }),
 )
 app.use(morgan('dev'))
@@ -31,9 +36,12 @@ app.get('/api/health', (req, res) => {
 })
 
 app.use('/api/jobs', jobsRoutes)
+app.use('/api/auth', authRoutes)
 app.use('/api/candidates', candidatesRoutes)
 app.use('/api/dashboard', dashboardRoutes)
 app.use('/api/ai', aiRoutes)
+app.use('/api/documents', documentsRoutes)
+app.use('/api/actions', actionsRoutes)
 
 app.use((req, res, next) => {
   next(new HttpError(404, 'Route not found'))

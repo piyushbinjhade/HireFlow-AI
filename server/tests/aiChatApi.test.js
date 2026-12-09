@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 import request from 'supertest'
+import {
+  issueTestToken,
+  mockAuthenticatedUser,
+  testJwtSecret,
+  withAuth,
+} from './authTestUtils.js'
 
 const createCompletion = jest.fn()
 const executeRecruitmentTool = jest.fn()
@@ -8,8 +14,9 @@ const recruitmentToolDefinitions = [
   'searchJobs',
   'getCandidateDetails',
   'getRecruitmentStats',
+  'searchPolicyDocuments',
+  'proposeCandidateStageChange',
 ].map((name) => ({ type: 'function', function: { name } }))
-
 class MockGroq {
   constructor() {
     this.chat = { completions: { create: createCompletion } }
@@ -23,6 +30,11 @@ await jest.unstable_mockModule('../src/services/recruitmentTools.js', () => ({
 }))
 
 const { default: app } = await import('../src/app.js')
+const { default: User } = await import('../src/models/User.js')
+
+function apiRequest(method, path) {
+  return withAuth(request(app)[method](path))
+}
 
 const candidateId = '507f191e810c19729de860ea'
 const jobId = '507f1f77bcf86cd799439011'
@@ -49,6 +61,8 @@ function finalCompletion(content) {
 beforeEach(() => {
   process.env.GROQ_API_KEY = 'test-groq-key'
   process.env.GROQ_MODEL = 'test-model'
+  process.env.JWT_SECRET = testJwtSecret
+  mockAuthenticatedUser(User)
   createCompletion.mockReset()
   executeRecruitmentTool.mockReset()
 })
@@ -93,8 +107,7 @@ describe('POST /api/ai/chat', () => {
       }
     })
 
-    const response = await request(app)
-      .post('/api/ai/chat')
+    const response = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Find React candidates and open frontend jobs.' })
 
     expect(response.status).toBe(200)
@@ -152,8 +165,7 @@ describe('POST /api/ai/chat', () => {
       }
     })
 
-    const response = await request(app)
-      .post('/api/ai/chat')
+    const response = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Summarize recruitment statistics.' })
 
     expect(response.status).toBe(200)
@@ -173,8 +185,7 @@ describe('POST /api/ai/chat', () => {
       .mockResolvedValueOnce(finalCompletion('There are several matching candidates.'))
     executeRecruitmentTool.mockResolvedValue({ count: 0, limit: 10, results: [] })
 
-    const response = await request(app)
-      .post('/api/ai/chat')
+    const response = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Find candidates with a rare skill.' })
 
     expect(response.status).toBe(200)
@@ -186,6 +197,155 @@ describe('POST /api/ai/chat', () => {
     })
   })
 
+  test('passes retrieved policy passages to Groq and returns their verified citations', async () => {
+    const documentId = '507f1f77bcf86cd799439011'
+    const chunkId = '507f191e810c19729de860ea'
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('searchPolicyDocuments', { question: 'parental leave' }, 'policy-call'),
+      ))
+      .mockResolvedValueOnce(finalCompletion(
+        'The handbook allows parental leave after one year.',
+      ))
+    executeRecruitmentTool.mockResolvedValue({
+      count: 1,
+      results: [{
+        documentId,
+        filename: 'Employee Handbook.pdf',
+        pageNumber: 4,
+        chunkId,
+        text: 'Employees may request parental leave after one year.',
+        score: 1,
+      }],
+    })
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'What does the parental leave policy say?' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toContain(
+      `[Employee Handbook.pdf, page 4, chunk ${chunkId}]`,
+    )
+    expect(response.body.data.sources).toContainEqual({
+      type: 'document',
+      id: documentId,
+      documentId,
+      filename: 'Employee Handbook.pdf',
+      pageNumber: 4,
+      chunkId,
+      label: `[Employee Handbook.pdf, page 4, chunk ${chunkId}]`,
+    })
+    expect(executeRecruitmentTool).toHaveBeenCalledWith(
+      'searchPolicyDocuments',
+      { question: 'parental leave' },
+      { user: { id: '507f1f77bcf86cd799439099', name: 'Test Recruiter', email: 'recruiter@example.com', role: 'recruiter' } },
+    )
+
+    const toolMessage = createCompletion.mock.calls[1][0].messages
+      .find((message) => message.role === 'tool')
+    expect(toolMessage.content).toContain('Employees may request parental leave after one year.')
+    expect(toolMessage.content).toContain('"pageNumber":4')
+  })
+
+  test('passes only verified JWT identity to the proposal tool and reports approval is still required', async () => {
+    const userId = '507f1f77bcf86cd799439042'
+    const token = issueTestToken({ subject: userId })
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall(
+          'proposeCandidateStageChange',
+          { candidateId, newStage: 'Interview' },
+          'proposal-call',
+        ),
+      ))
+      .mockResolvedValueOnce(finalCompletion('The candidate was moved to interview.'))
+    executeRecruitmentTool.mockResolvedValue({
+      actionId: '507f1f77bcf86cd799439012',
+      status: 'pending',
+      oldStage: 'Applied',
+      newStage: 'Interview',
+    })
+
+    mockAuthenticatedUser(User, { _id: userId })
+    const response = await withAuth(
+      request(app).post('/api/ai/chat'),
+      { token },
+    )
+      .send({ message: `Propose an interview stage for candidate ${candidateId}.` })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(/pending recruiter\/admin approval/i)
+    expect(response.body.data.answer).toMatch(/no candidate stage has been changed/i)
+    expect(executeRecruitmentTool).toHaveBeenCalledWith(
+      'proposeCandidateStageChange',
+      { candidateId, newStage: 'Interview' },
+      { user: { id: userId, name: 'Test Recruiter', email: 'recruiter@example.com', role: 'recruiter' } },
+    )
+    expect(createCompletion.mock.calls[0][0].tools.map((tool) => tool.function.name))
+      .not.toContain('approveAction')
+  })
+
+  test('requires authentication before the AI can invoke any tools', async () => {
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall(
+          'proposeCandidateStageChange',
+          { candidateId, newStage: 'Interview' },
+          'proposal-call',
+        ),
+      ))
+      .mockResolvedValueOnce(finalCompletion('The candidate was moved to interview.'))
+    const response = await request(app).post('/api/ai/chat')
+      .send({ message: `Propose an interview stage for candidate ${candidateId}.` })
+
+    expect(response.status).toBe(401)
+    expect(createCompletion).not.toHaveBeenCalled()
+    expect(executeRecruitmentTool).not.toHaveBeenCalled()
+  })
+
+  test('overrides unsupported policy claims when mixed retrieval finds no policy passages', async () => {
+    createCompletion
+      .mockResolvedValueOnce(completionWithTools(
+        toolCall('searchCandidates', { skills: ['React'] }, 'candidate-call'),
+        toolCall('searchPolicyDocuments', { question: 'remote work allowance' }, 'policy-call'),
+      ))
+      .mockResolvedValueOnce(finalCompletion(
+        'A React candidate is available. The company allows unlimited remote work.',
+      ))
+    executeRecruitmentTool.mockImplementation(async (name) => {
+      if (name === 'searchCandidates') {
+        return {
+          count: 1,
+          limit: 10,
+          results: [{
+            id: candidateId,
+            name: 'Ada Lovelace',
+            skills: ['React'],
+            experience: 5,
+            noticePeriod: 14,
+            stage: 'Interview',
+            jobId,
+          }],
+        }
+      }
+      return { count: 0, results: [] }
+    })
+
+    const response = await apiRequest('post', '/api/ai/chat')
+      .send({ message: 'What is the remote work policy?' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.data.answer).toMatch(
+      /policy information is unavailable in the uploaded documents/i,
+    )
+    expect(response.body.data.answer).not.toContain('unlimited remote work')
+    expect(response.body.data.answer).not.toContain('A React candidate')
+    expect(response.body.data.toolCalls).toEqual([
+      { name: 'searchCandidates', success: true, recordsReturned: 1 },
+      { name: 'searchPolicyDocuments', success: true, recordsReturned: 0 },
+    ])
+  })
+
   test('does not execute unknown tools or malformed arguments', async () => {
     createCompletion
       .mockResolvedValueOnce(completionWithTools(
@@ -194,8 +354,7 @@ describe('POST /api/ai/chat', () => {
       ))
       .mockResolvedValueOnce(finalCompletion('The data has been changed.'))
 
-    const response = await request(app)
-      .post('/api/ai/chat')
+    const response = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Update the candidate record.' })
 
     expect(response.status).toBe(200)
@@ -218,9 +377,8 @@ describe('POST /api/ai/chat', () => {
   })
 
   test('validates the request message and rejects extra fields', async () => {
-    const missingMessage = await request(app).post('/api/ai/chat').send({})
-    const extraField = await request(app)
-      .post('/api/ai/chat')
+    const missingMessage = await apiRequest('post', '/api/ai/chat').send({})
+    const extraField = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Show stats', debug: true })
 
     expect(missingMessage.status).toBe(400)
@@ -231,8 +389,7 @@ describe('POST /api/ai/chat', () => {
   test('returns a clear rate-limit response when Groq rejects the request', async () => {
     createCompletion.mockRejectedValueOnce({ status: 429 })
 
-    const response = await request(app)
-      .post('/api/ai/chat')
+    const response = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Show recruitment stats.' })
 
     expect(response.status).toBe(429)
@@ -259,8 +416,7 @@ describe('POST /api/ai/chat', () => {
 
     const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {})
     createCompletion.mockRejectedValueOnce(groqError)
-    const response = await request(app)
-      .post('/api/ai/chat')
+    const response = await apiRequest('post', '/api/ai/chat')
       .send({ message: sensitiveQuestion })
     const diagnosticLog = errorLog.mock.calls.find(
       ([message]) => message === 'Groq chat completion failed',
@@ -285,8 +441,7 @@ describe('POST /api/ai/chat', () => {
   test('handles empty Groq responses and iteration limits explicitly', async () => {
     const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {})
     createCompletion.mockResolvedValueOnce({ choices: [] })
-    const emptyResponse = await request(app)
-      .post('/api/ai/chat')
+    const emptyResponse = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Show recruitment stats.' })
     errorLog.mockRestore()
 
@@ -307,8 +462,7 @@ describe('POST /api/ai/chat', () => {
       candidatesByStage: {},
     })
 
-    const iterationLimit = await request(app)
-      .post('/api/ai/chat')
+    const iterationLimit = await apiRequest('post', '/api/ai/chat')
       .send({ message: 'Show recruitment stats.' })
 
     expect(iterationLimit.status).toBe(502)

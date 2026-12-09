@@ -19,8 +19,20 @@ const suggestedQuestions = [
 ]
 
 function isSource(source) {
-  return source
-    && (source.type === 'candidate' || source.type === 'job')
+  if (!source || typeof source !== 'object') return false
+
+  if (source.type === 'document') {
+    return typeof source.documentId === 'string'
+      && /^[a-f\d]{24}$/i.test(source.documentId)
+      && typeof source.filename === 'string'
+      && source.filename.trim().length > 0
+      && Number.isSafeInteger(source.pageNumber)
+      && source.pageNumber > 0
+      && typeof source.chunkId === 'string'
+      && /^[a-f\d]{24}$/i.test(source.chunkId)
+  }
+
+  return (source.type === 'candidate' || source.type === 'job')
     && typeof source.id === 'string'
     && /^[a-f\d]{24}$/i.test(source.id)
     && typeof source.label === 'string'
@@ -28,6 +40,7 @@ function isSource(source) {
 }
 
 function sourceTitle(source) {
+  if (source.type === 'document') return source.filename
   const prefix = source.type === 'candidate' ? 'Candidate:' : 'Job:'
   return source.label.startsWith(prefix)
     ? source.label.slice(prefix.length).trim()
@@ -110,7 +123,7 @@ function Assistant() {
         <div>
           <p className="eyebrow">WORKSPACE / AI ASSISTANT</p>
           <h1>Recruitment assistant</h1>
-          <p className="page-subtitle">Ask questions about candidates, open roles, and your hiring pipeline.</p>
+          <p className="page-subtitle">Ask about candidates, open roles, your hiring pipeline, and uploaded policies.</p>
         </div>
         <span className="assistant-mode-label">
           <ShieldCheck size={15} aria-hidden="true" />
@@ -164,18 +177,27 @@ function Assistant() {
                         {message.sources.length > 0 ? (
                           <ul>
                             {message.sources.map((source) => (
-                              <li key={`${source.type}:${source.id}`}>
+                              <li key={`${source.type}:${source.type === 'document' ? source.chunkId : source.id}`}>
                                 <span className={`assistant-source-kind assistant-source-kind-${source.type}`}>
-                                  {source.type}
+                                  {source.type === 'document' ? 'Policy PDF' : source.type}
                                 </span>
                                 <strong>{sourceTitle(source)}</strong>
-                                <code>{source.id}</code>
+                                {source.type === 'document' ? (
+                                  <>
+                                    <span className="assistant-source-document-details">
+                                      Page {source.pageNumber} · Chunk <code>{source.chunkId}</code>
+                                    </span>
+                                    <code>Document ID: {source.documentId}</code>
+                                  </>
+                                ) : (
+                                  <code>{source.id}</code>
+                                )}
                               </li>
                             ))}
                           </ul>
                         ) : (
                           <p className="assistant-no-sources">
-                            No candidate or job records were returned as sources for this answer.
+                            No candidate, job, or policy document sources were returned for this answer.
                           </p>
                         )}
                       </details>

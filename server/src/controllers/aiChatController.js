@@ -9,7 +9,7 @@ export const chatWithRecruitmentAssistant = asyncHandler(async (req, res) => {
     throw new HttpError(400, 'message must be a string')
   }
 
-  const result = await answerRecruitmentQuestion(message)
+  const result = await answerRecruitmentQuestion(message, { user: req.user })
   res.status(200).json({
     success: true,
     message: 'AI response generated successfully',

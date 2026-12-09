@@ -2,10 +2,12 @@ import {
   Bot,
   BriefcaseBusiness,
   FileUp,
+  FileText,
   LayoutDashboard,
   UsersRound,
 } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
+import { useAuth } from '../auth/useAuth.js'
 
 const navigation = [
   { label: 'Overview', Icon: LayoutDashboard, to: '/' },
@@ -13,6 +15,7 @@ const navigation = [
   { label: 'Jobs', Icon: BriefcaseBusiness, to: '/jobs' },
   { label: 'Candidates', Icon: UsersRound, to: '/candidates' },
   { label: 'Import Candidates', Icon: FileUp, to: '/candidates/import' },
+  { label: 'Documents', Icon: FileText, to: '/documents' },
 ]
 
 function Brand() {
@@ -25,6 +28,14 @@ function Brand() {
 }
 
 function Sidebar() {
+  const { user } = useAuth()
+  const avatar = user?.name
+    ?.split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase() || 'HF'
+
   return (
     <aside className="app-sidebar">
       <Brand />
@@ -57,10 +68,10 @@ function Sidebar() {
           <p>Build a stronger team, one great hire at a time.</p>
         </div>
         <div className="sidebar-profile">
-          <span className="profile-avatar" aria-hidden="true">HF</span>
+          <span className="profile-avatar" aria-hidden="true">{avatar}</span>
           <span className="profile-copy">
-            <strong>HireFlow AI</strong>
-            <small>Recruiting team</small>
+            <strong>{user?.name}</strong>
+            <small>{user?.role}</small>
           </span>
         </div>
       </div>

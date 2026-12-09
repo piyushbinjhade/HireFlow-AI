@@ -1,4 +1,4 @@
-import { Link, Outlet, Route, Routes } from 'react-router-dom'
+import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import Sidebar from './components/Sidebar.jsx'
 import Topbar from './components/Topbar.jsx'
@@ -8,6 +8,9 @@ import CandidateImport from './pages/CandidateImport.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import Jobs from './pages/Jobs.jsx'
 import Assistant from './pages/Assistant.jsx'
+import Documents from './pages/Documents.jsx'
+import AuthPage from './pages/AuthPage.jsx'
+import { useAuth } from './auth/useAuth.js'
 import './App.css'
 
 function AppLayout() {
@@ -20,6 +23,19 @@ function AppLayout() {
       </div>
     </div>
   )
+}
+
+function RequireAuth({ children }) {
+  const { loading, user } = useAuth()
+  const location = useLocation()
+
+  if (loading) {
+    return <main className="auth-loading" role="status">Checking your session…</main>
+  }
+  if (!user) {
+    return <Navigate to="/login" replace state={{ from: location }} />
+  }
+  return children
 }
 
 function NotFound() {
@@ -42,12 +58,14 @@ function NotFound() {
 function App() {
   return (
     <Routes>
-      <Route element={<AppLayout />}>
+      <Route path="/login" element={<AuthPage />} />
+      <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
         <Route index element={<Dashboard />} />
         <Route path="assistant" element={<Assistant />} />
         <Route path="jobs" element={<Jobs />} />
         <Route path="candidates" element={<Candidates />} />
         <Route path="candidates/import" element={<CandidateImport />} />
+        <Route path="documents" element={<Documents />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

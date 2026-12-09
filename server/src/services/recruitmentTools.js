@@ -2,6 +2,8 @@ import mongoose from 'mongoose'
 import Candidate from '../models/Candidate.js'
 import Job from '../models/Job.js'
 import HttpError from '../utils/HttpError.js'
+import { createCandidateStageProposal } from './actionService.js'
+import { retrieveDocumentPassages } from './documentRetrievalService.js'
 
 const candidateStages = Candidate.schema.path('stage').enumValues
 const jobStatuses = Job.schema.path('status').enumValues
@@ -9,6 +11,7 @@ const defaultLimit = 10
 const maximumLimit = 20
 const maximumSkills = 8
 const maximumNoticePeriod = 3650
+const maximumPolicyQuestionLength = 500
 
 export const recruitmentToolDefinitions = [
   {
@@ -103,6 +106,50 @@ export const recruitmentToolDefinitions = [
       parameters: {
         type: 'object',
         properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'searchPolicyDocuments',
+      description: 'Search uploaded policy documents using normalized keyword matching. Returns a small set of ranked text passages; this is not semantic search.',
+      parameters: {
+        type: 'object',
+        properties: {
+          question: {
+            type: 'string',
+            minLength: 1,
+            maxLength: maximumPolicyQuestionLength,
+            description: 'The policy or process question to look up in uploaded documents.',
+          },
+        },
+        required: ['question'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'proposeCandidateStageChange',
+      description: 'Create a pending proposal to change a candidate hiring stage. This never updates the candidate; a recruiter or admin must approve it. Use only a candidate ID supplied by the user or returned in the conversation, and never invent an ID.',
+      parameters: {
+        type: 'object',
+        properties: {
+          candidateId: {
+            type: 'string',
+            pattern: '^[a-fA-F0-9]{24}$',
+            description: 'MongoDB ID of the candidate to include in the proposal.',
+          },
+          newStage: {
+            type: 'string',
+            enum: candidateStages,
+            description: 'Requested hiring stage. The candidate is not changed until an authorized reviewer approves.',
+          },
+        },
+        required: ['candidateId', 'newStage'],
         additionalProperties: false,
       },
     },
@@ -353,15 +400,45 @@ export async function getRecruitmentStats(args = {}) {
   }
 }
 
+export async function searchPolicyDocuments(args = {}) {
+  assertArgumentsObject(args, ['question'])
+  if (typeof args.question !== 'string') {
+    throw new HttpError(400, 'question must be a string')
+  }
+
+  const question = args.question.trim().replace(/\s+/g, ' ')
+  if (!question || question.length > maximumPolicyQuestionLength) {
+    throw new HttpError(
+      400,
+      `question must contain 1 to ${maximumPolicyQuestionLength} characters`,
+    )
+  }
+
+  const results = await retrieveDocumentPassages(question)
+  return { count: results.length, results }
+}
+
+async function proposeCandidateStageChange(args = {}, context = {}) {
+  const action = await createCandidateStageProposal(args, context.user, 'ai')
+  return {
+    actionId: String(action._id),
+    status: action.status,
+    oldStage: action.oldValue,
+    newStage: action.newValue,
+  }
+}
+
 const toolHandlers = new Map([
   ['searchCandidates', searchCandidates],
   ['searchJobs', searchJobs],
   ['getCandidateDetails', getCandidateDetails],
   ['getRecruitmentStats', getRecruitmentStats],
+  ['searchPolicyDocuments', searchPolicyDocuments],
+  ['proposeCandidateStageChange', proposeCandidateStageChange],
 ])
 
-export async function executeRecruitmentTool(name, args) {
+export async function executeRecruitmentTool(name, args, context = {}) {
   const handler = toolHandlers.get(name)
   if (!handler) throw new HttpError(400, 'Unsupported recruitment tool')
-  return handler(args)
+  return handler(args, context)
 }

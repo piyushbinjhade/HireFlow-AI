@@ -12,9 +12,11 @@ import {
   previewCandidateImport,
 } from '../controllers/candidateImportController.js'
 import uploadCandidateCsv from '../middleware/candidateCsvUpload.js'
+import { authenticate, authorizeRoles } from '../middleware/authentication.js'
 
 const router = Router()
 
+router.use(authenticate, authorizeRoles('recruiter', 'admin'))
 router.post('/import/preview', uploadCandidateCsv, previewCandidateImport)
 router.post('/import/confirm', confirmCandidateImport)
 router.route('/').post(createCandidate).get(getCandidates)

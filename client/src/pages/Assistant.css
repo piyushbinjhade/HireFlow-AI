@@ -250,6 +250,24 @@
   color: #3977bd;
 }
 
+.assistant-source-kind-document {
+  background: #e8f6f1;
+  color: #39836b;
+}
+
+.assistant-source-document-details {
+  grid-column: 1 / -1;
+  color: #77778b;
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+.assistant-source-document-details code {
+  color: #65657b;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: inherit;
+}
+
 .assistant-sources li strong {
   min-width: 0;
   overflow: hidden;
